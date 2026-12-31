@@ -3825,7 +3825,10 @@ impl RpcService for EngineRpc {
         // this device's own diagnostics, answered here and never forwarded.
         if matches!(
             method,
-            methods::GET_LOG_VIEWER_URL | methods::GET_FEEDBACK_SETTINGS | methods::SET_FEEDBACK_SETTINGS
+            methods::GET_LOG_VIEWER_URL
+                | methods::GET_FEEDBACK_SETTINGS
+                | methods::SET_FEEDBACK_SETTINGS
+                | methods::REPORT_FEEDBACK
         ) && !matches!(nia_rpc::caller(), nia_rpc::Caller::Local)
         {
             return Err(RpcError::Failed("Diagnostics settings require a local client".into()));
@@ -3875,6 +3878,24 @@ impl RpcService for EngineRpc {
                     crate::feedback::on_enabled(self.repos.data_dir());
                 }
                 return RpcReply::value(&crate::feedback::status(self.repos.data_dir()));
+            }
+            methods::REPORT_FEEDBACK => {
+                let message = params
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let chat_id = params
+                    .get("chatId")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                let dir = self.repos.data_dir().to_path_buf();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    crate::feedback::submit_manual(&dir, &message, chat_id.as_deref())
+                })
+                .await
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+                return RpcReply::value(&outcome);
             }
             _ => {}
         }

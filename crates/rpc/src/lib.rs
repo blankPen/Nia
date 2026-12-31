@@ -861,6 +861,9 @@ pub mod methods {
     pub const GET_FEEDBACK_SETTINGS: &str = "GetFeedbackSettings";
     /// `{enabled}` → `FeedbackStatus`: turn "反馈错误日志" on or off.
     pub const SET_FEEDBACK_SETTINGS: &str = "SetFeedbackSettings";
+    /// `{message, chatId?}` → `ManualReportOutcome`: a user's active
+    /// `/feedback` report; queues a background analysis run with recent logs.
+    pub const REPORT_FEEDBACK: &str = "ReportFeedback";
 }
 
 /// Methods answered only over this device's own local IPC, never to a peer
@@ -888,6 +891,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::GET_LOG_VIEWER_URL
             | methods::GET_FEEDBACK_SETTINGS
             | methods::SET_FEEDBACK_SETTINGS
+            | methods::REPORT_FEEDBACK
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // The worktree cleanup deletes folders on THIS device's disk: a

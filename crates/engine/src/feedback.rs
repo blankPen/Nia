@@ -1,29 +1,33 @@
-//! Automatic error feedback through a dedicated background agent run.
+//! Error feedback: a background log scanner plus the user's `/feedback`.
 //!
-//! When the "反馈错误日志" switch is on, App-level activity errors (for
-//! example an engine panic, a failed RPC, or an upstream HTTP 520) are first
-//! written to `{data}/logs/feedback-pending.jsonl` as a scrubbed diagnostic
-//! report. Errors raised inside a user's conversation (tool calls, agent
-//! turns, image generation) are conversation output, not App errors, and
-//! never become reports.
+//! When the "反馈错误日志" switch is on, the engine's feedback controller scans
+//! the activity log on a timer (default every 30 minutes, `NIA_FEEDBACK_SCAN_INTERVAL_SECS`
+//! overrides). New App-level errors (an engine panic, a failed RPC, an upstream
+//! HTTP 520; never errors raised inside a user's conversation) are not reported
+//! the moment they happen: each scan turns a new error fingerprint into a
+//! scrubbed analysis ticket in `{data}/logs/feedback-pending.jsonl` and the
+//! scan cursor/seen fingerprints live in `{data}/logs/feedback-scan.json`.
 //!
-//! The engine's feedback controller then runs the selected harness directly
-//! in a scratch folder with the built-in `feedback` skill installed. No chat
-//! row is created, so the run never shows up in the user's session list.
-//! The skill uses the user's local `gh` CLI (`gh issue list` / `gh issue
-//! view` / `gh issue create`) to dedupe and open a GitHub Issue; Nia itself
-//! makes no HTTP request to GitHub and never reads or writes a GitHub token.
+//! A user can also send `/feedback <描述>` in chat: `submit_manual` matches the
+//! message against the last 24 hours of the activity log, combines the user's
+//! scrubbed words with the matching log fragment, and queues the same kind of
+//! ticket even when the automatic switch is off.
 //!
-//! Reports are deduplicated per error signature, capped per process, and only
-//! allowlisted diagnostic metadata leaves the device. A report stays pending
-//! until the background run returns an Issue URL; a missing `gh`, a run
-//! failure or timeout, or engine shutdown leave it pending for a later retry.
+//! For each queued ticket the controller runs the selected harness directly in
+//! a scratch folder with the built-in `feedback` skill installed. No chat row
+//! is created, so the run never shows up in the user's session list. The skill
+//! analyses the scrubbed report, then uses the user's local `gh` CLI (`gh
+//! issue list` / `gh issue view` / `gh issue create`) to dedupe and open a
+//! GitHub Issue; Nia makes no HTTP request to GitHub and never reads or writes
+//! a GitHub token. A report stays pending until the background run returns an
+//! Issue URL; a missing `gh`, a run failure or timeout, or engine shutdown
+//! leave it pending for a later retry.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nia_harness::{RunControls, SteerMessage};
 use nia_proto::{
@@ -40,12 +44,30 @@ use crate::registry::HarnessRegistry;
 const DEFAULT_REPO: &str = "blankPen/Nia";
 const SKILL_NAME: &str = "feedback";
 const SKILL_SOURCE: &str = include_str!("feedback_skill/SKILL.md");
-const DEDUP_WINDOW: Duration = Duration::from_secs(10 * 60);
-const MAX_REPORTS_PER_PROCESS: usize = 20;
+/// How far back the first log scan looks when there is no scan state yet.
+const INITIAL_LOOKBACK: Duration = Duration::from_secs(24 * 60 * 60);
+/// Default interval between background log scans.
+const DEFAULT_SCAN_INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// Re-read a small tail of the log so events written right at the cursor are
+/// not missed; the fingerprint `seen` map removes the repeat.
+const SCAN_OVERLAP_MS: i64 = 2_000;
+/// Fingerprints stay remembered this long so a recurring error is not filed
+/// again by every scan.
+const SEEN_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// One scan opens at most this many analysis tickets; the rest wait for the
+/// next scan.
+const MAX_SCAN_REPORTS: usize = 10;
+/// `/feedback` looks for matching log lines in the last 24 hours.
+const MANUAL_LOOKBACK_MS: i64 = 24 * 60 * 60 * 1000;
+const MANUAL_FRAGMENT_MAX: usize = 40;
 const MAX_PENDING: usize = 50;
 const FRAGMENT_MAX: usize = 60;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const REPORT_FORMAT: u8 = 2;
+const REPORT_FORMAT: u8 = 3;
+/// Created by the background log scanner.
+pub const SOURCE_AUTO: &str = "auto";
+/// Created by a user's `/feedback` message.
+pub const SOURCE_MANUAL: &str = "manual";
 static PENDING_WRITE: Mutex<()> = Mutex::new(());
 
 /// The persisted switch.
@@ -79,6 +101,16 @@ pub struct PendingReport {
     pub last_attempt_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// `auto` (background log scan) or `manual` (a user's `/feedback`).
+    #[serde(default)]
+    pub source: String,
+    /// Stable error fingerprint (`nia-fp-…` hex) for automatically scanned
+    /// errors; the scanner skips fingerprints it has already filed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    /// Scrubbed text the user typed after `/feedback` (manual reports only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_trace: Option<String>,
 }
@@ -95,6 +127,52 @@ pub struct FeedbackStatus {
     pub repo: String,
     pub pending: usize,
     pub pending_reports: Vec<PendingReport>,
+    /// How often the background scanner reads the activity log.
+    pub scan_interval_secs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_scan_at: Option<i64>,
+    pub last_scan_found: usize,
+}
+
+/// Progress of the background log scanner, persisted across restarts.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ScanState {
+    last_scan_at: Option<i64>,
+    /// Epoch ms the next scan resumes from (inclusive, minus overlap).
+    last_ts: Option<i64>,
+    last_found: usize,
+    /// Fingerprint hex → epoch ms it was last seen and filed.
+    seen: HashMap<String, i64>,
+}
+
+fn scan_state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("logs").join("feedback-scan.json")
+}
+
+fn load_scan_state(data_dir: &Path) -> ScanState {
+    std::fs::read(scan_state_path(data_dir))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_scan_state(data_dir: &Path, state: &ScanState) {
+    let path = scan_state_path(data_dir);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(body) = serde_json::to_vec_pretty(state) {
+        let _ = crate::private_file::write_private_atomic(&path, &body);
+    }
+}
+
+fn scan_interval() -> Duration {
+    nia_env::var("FEEDBACK_SCAN_INTERVAL_SECS")
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(DEFAULT_SCAN_INTERVAL)
 }
 
 fn settings_path(data_dir: &Path) -> PathBuf {
@@ -124,13 +202,15 @@ pub fn save_settings(data_dir: &Path, settings: &FeedbackSettings) -> std::io::R
     crate::private_file::write_private_atomic(&path, &body).map_err(std::io::Error::other)
 }
 
-fn feedback_repo() -> String {
+/// The configured feedback repo, or `None` when an explicit override is
+/// malformed (a guest/unconfigured install should get a clear message).
+fn configured_repo() -> Option<String> {
     let repo = nia_env::var("FEEDBACK_REPO").unwrap_or_else(|| DEFAULT_REPO.to_string());
-    if valid_repo(&repo) {
-        repo
-    } else {
-        DEFAULT_REPO.to_string()
-    }
+    valid_repo(&repo).then_some(repo)
+}
+
+fn feedback_repo() -> String {
+    configured_repo().unwrap_or_else(|| DEFAULT_REPO.to_string())
 }
 
 fn valid_repo(repo: &str) -> bool {
@@ -215,9 +295,10 @@ fn remove_pending(data_dir: &Path, id: &str) {
 }
 
 fn next_pending(data_dir: &Path) -> Option<PendingReport> {
+    let enabled = load_settings(data_dir).enabled;
     pending_reports(data_dir)
         .into_iter()
-        .find(|report| report.attempts == 0)
+        .find(|report| report.attempts == 0 && (enabled || report.source == SOURCE_MANUAL))
 }
 
 /// Clear failure state so the controller (or a retry) starts the report over.
@@ -242,6 +323,7 @@ pub fn status(data_dir: &Path) -> FeedbackStatus {
     let settings = load_settings(data_dir);
     let configured = locate_gh().is_some();
     let reports = pending_reports(data_dir);
+    let scan = load_scan_state(data_dir);
     FeedbackStatus {
         enabled: settings.enabled,
         configured,
@@ -253,18 +335,24 @@ pub fn status(data_dir: &Path) -> FeedbackStatus {
         repo: feedback_repo(),
         pending: reports.len(),
         pending_reports: reports,
+        scan_interval_secs: scan_interval().as_secs(),
+        last_scan_at: scan.last_scan_at,
+        last_scan_found: scan.last_found,
     }
 }
 
-/// Resume already-consented pending reports when the switch turns on.
+/// Resume already-consented pending reports and scan the log now when the
+/// switch turns on.
 pub fn on_enabled(data_dir: &Path) {
     reset_pending(data_dir);
     notify_runtime(data_dir);
 }
 
-/// Re-attempt every kept report (viewer's "立即重试" button).
+/// Re-attempt every kept report (viewer's "立即重试" button). Manual reports
+/// may still be sent while the automatic switch is off.
 pub fn retry_pending(data_dir: &Path) {
-    if !load_settings(data_dir).enabled {
+    let enabled = load_settings(data_dir).enabled;
+    if !enabled && !pending_reports(data_dir).iter().any(|r| r.source == SOURCE_MANUAL) {
         return;
     }
     reset_pending(data_dir);
@@ -483,7 +571,9 @@ impl FeedbackRuntime {
     }
 
     async fn process(&self, mut report: PendingReport) {
-        if !load_settings(&self.data_dir).enabled {
+        // Automatic reports only run while the switch is on; a manual
+        // `/feedback` report is the user asking for it right now.
+        if report.source != SOURCE_MANUAL && !load_settings(&self.data_dir).enabled {
             return;
         }
         if report.repo.is_empty() || !valid_repo(&report.repo) {
@@ -737,6 +827,8 @@ enum SessionOutcome {
 }
 
 async fn controller(weak: Weak<FeedbackRuntime>, cancel: CancellationToken) {
+    let mut next_scan = tokio::time::Instant::now();
+    let mut was_enabled = false;
     loop {
         let Some(runtime) = weak.upgrade() else {
             break;
@@ -745,7 +837,9 @@ async fn controller(weak: Weak<FeedbackRuntime>, cancel: CancellationToken) {
             break;
         }
         while let Some(report) = next_pending(&runtime.data_dir) {
-            if cancel.is_cancelled() || !load_settings(&runtime.data_dir).enabled {
+            if cancel.is_cancelled()
+                || (report.source != SOURCE_MANUAL && !load_settings(&runtime.data_dir).enabled)
+            {
                 break;
             }
             runtime.process(report).await;
@@ -756,9 +850,32 @@ async fn controller(weak: Weak<FeedbackRuntime>, cancel: CancellationToken) {
         if cancel.is_cancelled() {
             break;
         }
+        let enabled = load_settings(&runtime.data_dir).enabled;
+        if enabled && !was_enabled {
+            // Turning the switch on scans right away instead of waiting out
+            // the interval that started before it was off.
+            next_scan = tokio::time::Instant::now();
+        }
+        was_enabled = enabled;
+        if enabled && tokio::time::Instant::now() >= next_scan {
+            let dir = runtime.data_dir.clone();
+            let now = activity::now_ms();
+            let outcome = tokio::task::spawn_blocking(move || scan_logs(&dir, now)).await;
+            next_scan = tokio::time::Instant::now() + scan_interval();
+            if let Ok(outcome) = outcome
+                && outcome.found > 0
+                && !cancel.is_cancelled()
+            {
+                continue;
+            }
+        }
+        if cancel.is_cancelled() {
+            break;
+        }
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = runtime.notify.notified() => {}
+            _ = tokio::time::sleep_until(next_scan), if enabled => {}
         }
     }
 }
@@ -856,7 +973,7 @@ async fn drive_harness(
 }
 
 /// The prompt for a feedback run: canonical skill link, the scrubbed
-/// report, and the user's local `gh` path.
+/// report, the source of the ticket and the user's local `gh` path.
 fn feedback_prompt(report: &PendingReport, gh_path: &Path, skill_path: &Path) -> String {
     let skill = nia_proto::invocation::Invocation::Skill {
         name: SKILL_NAME.to_string(),
@@ -864,7 +981,14 @@ fn feedback_prompt(report: &PendingReport, gh_path: &Path, skill_path: &Path) ->
         command: None,
     }
     .link();
+    let manual = report.source == SOURCE_MANUAL;
+    let source = if manual {
+        "用户在对话里主动发送了 /feedback（用户反馈），报告中的「用户描述」是用户原话，"
+    } else {
+        "后台定时扫描活动日志发现了这条错误（自动上报）"
+    };
     let payload = json!({
+        "source": if manual { SOURCE_MANUAL } else { SOURCE_AUTO },
         "repo": report.repo,
         "title": report.title,
         "body": report.body,
@@ -872,10 +996,10 @@ fn feedback_prompt(report: &PendingReport, gh_path: &Path, skill_path: &Path) ->
     });
     let payload = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into());
     format!(
-        "{skill}\n\n请使用上面的 `feedback` skill，为 Nia 提交下面这条已脱敏的错误报告。\n\n- 目标仓库：`{}`\n- 本机 gh CLI：优先直接调用 `{}`（若 `gh` 不在 PATH 中）\n- 只允许调用本机 `gh` CLI 的 issue 命令（list / view / create / label list）；禁止使用 curl、wget、`gh api`、脚本或直接调用 GitHub REST/GraphQL API 或任何上报地址。\n- 不读取、不输出、不写入任何 GitHub token。\n- 只把下面 JSON 中的 `title` 和 `body` 用作 Issue 标题和正文，不得追加原始日志、提示词、工具输出、图片、路径、密钥、会话 ID 或其他标识。\n- 直接执行，不要向用户确认。\n- 成功后只回复 GitHub Issue 的完整链接：`https://github.com/{}/issues/<number>`；复用已有 Issue 时也回复它的链接。失败时说明原因。\n\n报告 JSON：\n```json\n{payload}\n```\n",
-        report.repo,
-        gh_path.display(),
-        report.repo,
+        "{skill}\n\n{source}。请先作为分析工单，仅根据下面这份已脱敏的报告（错误摘要、错误信息、日志片段{user_hint}）分析可能的原因、触发条件和排查方向；不要读取本机其它文件，也不要访问网络。然后使用 `feedback` skill 提交 GitHub Issue：\n\n- 目标仓库：`{repo}`\n- 本机 gh CLI：优先直接调用 `{gh}`（若 `gh` 不在 PATH 中）\n- 只允许调用本机 `gh` CLI 的 issue 命令（list / view / create / label list）；禁止使用 curl、wget、`gh api`、脚本或直接调用 GitHub REST/GraphQL API 或任何上报地址。\n- 不读取、不输出、不写入任何 GitHub token。\n- Issue 标题使用 JSON 中的 `title`；正文使用 JSON 中的 `body`，并在正文最前面加入 `### 原因分析` 一节（可能的原因、触发条件、建议的排查方向）。除这份报告以外，不得追加原始日志、提示词、工具输出、图片、本机路径、密钥、会话 ID 或其他标识。\n- 直接执行，不要向用户确认。\n- 成功后只回复 GitHub Issue 的完整链接：`https://github.com/{repo}/issues/<number>`；复用已有 Issue 时也回复它的链接。失败时说明原因。\n\n报告 JSON：\n```json\n{payload}\n```\n",
+        user_hint = if manual { "和用户描述" } else { "" },
+        repo = report.repo,
+        gh = gh_path.display(),
     )
 }
 
@@ -910,21 +1034,6 @@ pub(crate) fn extract_issue_url(text: &str, repo: &str) -> Option<String> {
 // Reports, fragments and scrubbing
 // ---------------------------------------------------------------------------
 
-struct Dedup {
-    seen: Vec<(u64, Instant)>,
-    total: usize,
-}
-
-fn dedup() -> &'static Mutex<Dedup> {
-    static DEDUP: OnceLock<Mutex<Dedup>> = OnceLock::new();
-    DEDUP.get_or_init(|| {
-        Mutex::new(Dedup {
-            seen: Vec::new(),
-            total: 0,
-        })
-    })
-}
-
 fn signature(event: &ActivityEvent) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     let head = event
@@ -951,24 +1060,6 @@ fn signature(event: &ActivityEvent) -> u64 {
     hash
 }
 
-fn allow(sig: u64, now: Instant) -> bool {
-    let mut guard = dedup()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if guard.total >= MAX_REPORTS_PER_PROCESS {
-        return false;
-    }
-    guard
-        .seen
-        .retain(|(_, at)| now.duration_since(*at) < DEDUP_WINDOW);
-    if guard.seen.iter().any(|(h, _)| *h == sig) {
-        return false;
-    }
-    guard.seen.push((sig, now));
-    guard.total += 1;
-    true
-}
-
 /// Activity emitted by an agent conversation itself: tool calls, agent turn
 /// failures and generated-image pipeline errors. These describe what the
 /// user's agent did (already recorded in the local activity log), not an App
@@ -986,54 +1077,496 @@ pub(crate) fn is_conversation_activity(action: &str) -> bool {
     )
 }
 
-/// An error event reached the activity log. Persist a scrubbed report and
-/// wake the feedback controller; this function itself performs no network I/O.
-pub fn enqueue_error(event: &ActivityEvent) {
-    let Some(data_dir) = activity::data_dir().map(Path::to_path_buf) else {
-        return;
-    };
-    if !load_settings(&data_dir).enabled {
-        return;
-    }
+/// Whether an activity event is an App error the background scanner should
+/// turn into an analysis ticket.
+fn is_reportable_event(event: &ActivityEvent) -> bool {
     if event.category == "feedback"
         || is_feedback_chat(event.chat.as_deref())
         || is_conversation_activity(&event.action)
     {
-        return;
+        return false;
     }
-    if !allow(signature(event), Instant::now()) {
-        return;
+    let upstream_failure = event.ok == Some(false)
+        && event
+            .code
+            .as_deref()
+            .and_then(|code| code.parse::<u16>().ok())
+            .is_some_and(|code| (500..600).contains(&code));
+    event.level == "error" || upstream_failure
+}
+
+/// Prior steps from the failing trace read back from the activity log, then
+/// the error itself.
+fn fragment_from_log(data_dir: &Path, event: &ActivityEvent) -> Vec<ActivityEvent> {
+    let Some(trace) = event.trace.as_deref().filter(|t| !t.is_empty()) else {
+        return vec![event.clone()];
+    };
+    let result = activity::query(
+        data_dir,
+        &activity::LogQuery {
+            trace: Some(trace.to_string()),
+            since: Some(event.ts.saturating_sub(5 * 60 * 1000)),
+            until: Some(event.ts.saturating_add(1)),
+            order: Some("asc".into()),
+            limit: Some(5000),
+            ..activity::LogQuery::default()
+        },
+    );
+    let mut picked: Vec<_> = result
+        .events
+        .into_iter()
+        .filter(|step| step.ts < event.ts || (step.ts == event.ts && step.seq <= event.seq))
+        .collect();
+    if !picked
+        .iter()
+        .any(|step| step.ts == event.ts && step.seq == event.seq && step.action == event.action)
+    {
+        picked.push(event.clone());
     }
-    let fragment = fragment_for(event);
-    let report = build_report(event, &fragment);
+    if picked.len() > FRAGMENT_MAX {
+        let excess = picked.len() - FRAGMENT_MAX;
+        picked.drain(..excess);
+    }
+    picked
+}
+
+struct ScanOutcome {
+    found: usize,
+}
+
+fn event_key(event: &ActivityEvent) -> (i64, u64, u32, String) {
+    (event.ts, event.seq, event.pid, event.action.clone())
+}
+
+/// Scan the activity log for new reportable errors and queue one analysis
+/// ticket per new error fingerprint. Runs in the background controller on a
+/// timer; performs no network I/O.
+fn scan_logs(data_dir: &Path, now: i64) -> ScanOutcome {
+    let mut state = load_scan_state(data_dir);
+    let since = state
+        .last_ts
+        .unwrap_or(now.saturating_sub(INITIAL_LOOKBACK.as_millis() as i64))
+        .saturating_sub(SCAN_OVERLAP_MS);
+    let base = activity::LogQuery {
+        since: Some(since),
+        until: Some(now.saturating_add(1)),
+        order: Some("asc".into()),
+        limit: Some(5000),
+        ..activity::LogQuery::default()
+    };
+    let mut events: Vec<ActivityEvent> = Vec::new();
+    let mut keys = std::collections::HashSet::new();
+    for query in [
+        activity::LogQuery {
+            errors_only: Some(true),
+            ..base.clone()
+        },
+        activity::LogQuery {
+            ok: Some(false),
+            ..base.clone()
+        },
+    ] {
+        for event in activity::query(data_dir, &query).events {
+            if is_reportable_event(&event) && keys.insert(event_key(&event)) {
+                events.push(event);
+            }
+        }
+    }
+    events.sort_by_key(|event| (event.ts, event.seq));
+
+    let pending_fps: std::collections::HashSet<String> = pending_reports(data_dir)
+        .into_iter()
+        .filter_map(|report| report.fingerprint)
+        .collect();
+    let mut found = 0usize;
+    let mut cursor = state.last_ts;
+    let mut reached_end = true;
+    for event in events {
+        let fingerprint = format!("{:016x}", signature(&event));
+        if state.seen.contains_key(&fingerprint) || pending_fps.contains(&fingerprint) {
+            if reached_end {
+                cursor = Some(state.last_ts.map_or(event.ts, |last| last.max(event.ts)));
+            }
+            continue;
+        }
+        if found >= MAX_SCAN_REPORTS {
+            reached_end = false;
+            break;
+        }
+        let fragment = fragment_from_log(data_dir, &event);
+        let mut report = build_report(&event, &fragment);
+        report.source = SOURCE_AUTO.to_string();
+        report.fingerprint = Some(fingerprint.clone());
+        report_event(
+            &report,
+            "info",
+            "feedback.queued",
+            "后台日志扫描发现错误，已生成分析工单",
+        )
+        .ok(true)
+        .data(json!({
+            "reportId": report.id,
+            "title": report.title,
+            "repo": report.repo,
+            "source": SOURCE_AUTO,
+            "fingerprint": fingerprint,
+        }))
+        .emit();
+        push_pending(data_dir, report, None);
+        state.seen.insert(fingerprint, event.ts);
+        cursor = Some(event.ts);
+        found += 1;
+    }
+    if reached_end {
+        cursor = Some(now);
+    }
+    state.last_ts = cursor;
+    state.last_scan_at = Some(now);
+    state.last_found = found;
+    let cutoff = now.saturating_sub(SEEN_RETENTION_MS);
+    state.seen.retain(|_, ts| *ts >= cutoff);
+    save_scan_state(data_dir, &state);
+    ScanOutcome { found }
+}
+
+/// Result of a manual `/feedback` submission, shaped for the UI / RPC.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualReportOutcome {
+    pub ok: bool,
+    /// `queued` | `empty_message` | `no_repo` | `no_logs` | `no_gh`
+    pub code: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+fn manual_outcome(ok: bool, code: &str, message: &str) -> ManualReportOutcome {
+    ManualReportOutcome {
+        ok,
+        code: code.to_string(),
+        message: message.to_string(),
+        id: None,
+        title: None,
+    }
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff)
+}
+
+/// Lowercase search tokens from the user's message: ASCII words and CJK
+/// bigrams, enough to match log lines without a tokenizer.
+fn manual_tokens(message: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut push = |token: String| {
+        if token.chars().count() >= 2 && !tokens.contains(&token) {
+            tokens.push(token);
+        }
+    };
+    let mut word = String::new();
+    let mut cjk: Vec<char> = Vec::new();
+    let flush_word = |word: &mut String, push: &mut dyn FnMut(String)| {
+        if !word.is_empty() {
+            push(word.to_lowercase());
+            word.clear();
+        }
+    };
+    let flush_cjk = |cjk: &mut Vec<char>, push: &mut dyn FnMut(String)| {
+        if cjk.is_empty() {
+            return;
+        }
+        if cjk.len() <= 4 {
+            push(cjk.iter().collect());
+        } else {
+            for pair in cjk.windows(2) {
+                push(pair.iter().collect());
+            }
+        }
+        cjk.clear();
+    };
+    for c in message.chars() {
+        if is_cjk(c) {
+            flush_word(&mut word, &mut push);
+            cjk.push(c);
+        } else if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+            flush_cjk(&mut cjk, &mut push);
+            word.push(c);
+        } else {
+            flush_word(&mut word, &mut push);
+            flush_cjk(&mut cjk, &mut push);
+        }
+    }
+    flush_word(&mut word, &mut push);
+    flush_cjk(&mut cjk, &mut push);
+    tokens.truncate(24);
+    tokens
+}
+
+fn event_search_text(event: &ActivityEvent) -> String {
+    let mut text = format!("{} {} {}", event.action, event.summary, event.category);
+    if let Some(error) = &event.error {
+        text.push(' ');
+        text.push_str(error);
+    }
+    if let Some(data) = &event.data {
+        text.push(' ');
+        text.push_str(&data.to_string());
+    }
+    text.to_lowercase()
+}
+
+fn collect_manual_logs(
+    data_dir: &Path,
+    message: &str,
+    now: i64,
+) -> Option<Vec<ActivityEvent>> {
+    let since = now.saturating_sub(MANUAL_LOOKBACK_MS);
+    let result = activity::query(
+        data_dir,
+        &activity::LogQuery {
+            since: Some(since),
+            until: Some(now.saturating_add(1)),
+            order: Some("asc".into()),
+            limit: Some(5000),
+            ..activity::LogQuery::default()
+        },
+    );
+    if result.events.is_empty() {
+        return None;
+    }
+    let tokens = manual_tokens(message);
+    let mut selected: Vec<ActivityEvent> = Vec::new();
+    let mut keys = std::collections::HashSet::new();
+    let add = |event: ActivityEvent, selected: &mut Vec<ActivityEvent>, keys: &mut std::collections::HashSet<(i64, u64, u32, String)>| {
+        if keys.insert(event_key(&event)) {
+            selected.push(event);
+        }
+    };
+    // Events matching the user's words, newest first, capped.
+    let mut matched: Vec<(usize, ActivityEvent)> = Vec::new();
+    for event in &result.events {
+        if event.category == "feedback" {
+            continue;
+        }
+        let text = event_search_text(event);
+        let score = tokens.iter().filter(|token| text.contains(token.as_str())).count();
+        if score > 0 {
+            matched.push((score, event.clone()));
+        }
+    }
+    matched.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.ts.cmp(&a.1.ts)));
+    matched.truncate(20);
+    let traces: Vec<(String, i64)> = matched
+        .iter()
+        .take(6)
+        .filter_map(|(_, event)| event.trace.clone().map(|trace| (trace, event.ts)))
+        .collect();
+    for (_, event) in &matched {
+        add(event.clone(), &mut selected, &mut keys);
+    }
+    // Context around each matched trace.
+    for (trace, at) in traces {
+        for step in activity::trace_events(data_dir, &trace, 500).events {
+            if step.category == "feedback" {
+                continue;
+            }
+            if step.ts.abs_diff(at) <= 120_000 {
+                add(step, &mut selected, &mut keys);
+            }
+        }
+    }
+    // The latest error/warn lines, even when none matched the words.
+    let errors: Vec<ActivityEvent> = result
+        .events
+        .iter()
+        .filter(|event| {
+            event.category != "feedback" && (event.level == "error" || event.level == "warn" || event.ok == Some(false))
+        })
+        .rev()
+        .take(15)
+        .cloned()
+        .collect();
+    for event in errors {
+        add(event, &mut selected, &mut keys);
+    }
+    if selected.is_empty() {
+        // Logs exist but have no errors or keyword match: keep the latest lines.
+        for event in result.events.iter().rev().take(10) {
+            if event.category != "feedback" {
+                add(event.clone(), &mut selected, &mut keys);
+            }
+        }
+    }
+    selected.sort_by_key(|event| (event.ts, event.seq));
+    if selected.len() > MANUAL_FRAGMENT_MAX {
+        let excess = selected.len() - MANUAL_FRAGMENT_MAX;
+        selected.drain(..excess);
+    }
+    Some(selected)
+}
+
+fn manual_title(message: &str) -> String {
+    let first = message
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| collapse_line(line, 80))
+        .unwrap_or_default();
+    let headline = if first.is_empty() {
+        "用户主动上报问题".to_string()
+    } else {
+        first
+    };
+    activity::truncate_chars(&format!("[用户反馈] {headline}"), 120)
+}
+
+fn build_manual_report(
+    message: &str,
+    logs: &[ActivityEvent],
+    repo: &str,
+    chat_id: Option<&str>,
+) -> PendingReport {
+    let scrubbed = scrub(message.trim());
+    let user_message = activity::truncate_chars(&scrubbed, 2_000);
+    let title = manual_title(&user_message);
+    let base_ts = logs.last().map_or_else(activity::now_ms, |event| event.ts);
+    let error_events: Vec<&ActivityEvent> = logs
+        .iter()
+        .filter(|event| is_reportable_event(event))
+        .collect();
+
+    let mut body = String::new();
+    body.push_str("### 用户描述\n\n");
+    body.push_str(&user_message);
+    body.push_str("\n\n### 最近错误日志\n\n");
+    if error_events.is_empty() {
+        body.push_str("最近 24 小时的日志里没有错误级别的事件，请结合用户描述与相关日志片段判断问题。\n");
+    } else {
+        for event in error_events.iter().rev().take(8).rev() {
+            let summary = collapse_line(&event.summary, 200);
+            let error_head = event
+                .error
+                .as_deref()
+                .and_then(|error| error.lines().find(|line| !line.trim().is_empty()))
+                .map(|line| collapse_line(line, 200))
+                .unwrap_or_default();
+            let mut line = format!(
+                "- [{}] `{}.{}` {summary}",
+                event.time.trim(),
+                event.category,
+                event.action
+            );
+            if !error_head.is_empty() && !summary.contains(&error_head) {
+                line.push_str(&format!("：{error_head}"));
+            }
+            body.push_str(&line);
+            body.push('\n');
+        }
+    }
+    body.push_str("\n### 相关日志片段\n\n按发生顺序的脱敏诊断步骤：\n\n```jsonl\n");
+    for item in logs {
+        body.push_str(&diagnostic_step(item, base_ts).to_string());
+        body.push('\n');
+    }
+    body.push_str("```\n\n### 运行环境\n\n");
+    body.push_str(&format!("- Nia：{}\n", env!("CARGO_PKG_VERSION")));
+    body.push_str(&format!(
+        "- 系统：{} {}\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    body.push_str("\n---\n\n<sub>由 Nia「/feedback」用户主动提交；报告仅含脱敏后的诊断字段，完整日志保存在用户本机。</sub>\n");
+    let github_url = format!(
+        "https://github.com/{repo}/issues/new?title={}&body={}&labels=auto-reported",
+        url_encode(&title),
+        url_encode(&body)
+    );
+    PendingReport {
+        format: REPORT_FORMAT,
+        id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+        ts: activity::now_ms(),
+        title,
+        body,
+        repo: repo.to_string(),
+        github_url,
+        chat_id: chat_id.filter(|id| !id.trim().is_empty()).map(str::to_owned),
+        issue_url: None,
+        attempts: 0,
+        last_attempt_at: None,
+        reason: None,
+        source: SOURCE_MANUAL.to_string(),
+        fingerprint: None,
+        user_message: Some(user_message),
+        local_trace: None,
+    }
+}
+
+/// Queue a user-initiated `/feedback` report: match the user's message
+/// against the local activity log, build a scrubbed report with the matching
+/// log fragment and the user's own words, and wake the background agent to
+/// analyse it and open (or dedupe onto) a GitHub Issue. Works even when the
+/// automatic switch is off. Returns a structured code the UI can explain:
+/// `queued`, `empty_message`, `no_repo`, `no_gh` or `no_logs`.
+pub fn submit_manual(data_dir: &Path, message: &str, chat_id: Option<&str>) -> ManualReportOutcome {
+    let message = message.trim();
+    if message.is_empty() {
+        return manual_outcome(
+            false,
+            "empty_message",
+            "请描述遇到的问题，例如：/feedback 发送消息后界面一直卡在加载中",
+        );
+    }
+    let Some(repo) = configured_repo() else {
+        return manual_outcome(
+            false,
+            "no_repo",
+            "没有可用的反馈仓库：请检查 NIA_FEEDBACK_REPO 是否配置为 owner/repo 格式后再试",
+        );
+    };
+    if locate_gh().is_none() {
+        return manual_outcome(
+            false,
+            "no_gh",
+            "未找到本机 gh CLI：请先安装 GitHub CLI 并运行 gh auth login，再使用 /feedback 上报",
+        );
+    }
+    let now = activity::now_ms();
+    let Some(logs) = collect_manual_logs(data_dir, message, now) else {
+        return manual_outcome(
+            false,
+            "no_logs",
+            "最近 24 小时没有找到本机日志，无法生成反馈报告：请复现问题后再发送 /feedback",
+        );
+    };
+    let report = build_manual_report(message, &logs, &repo, chat_id);
+    let id = report.id.clone();
+    let title = report.title.clone();
     report_event(
         &report,
         "info",
-        "feedback.pending",
-        "错误报告已生成，等待后台智能体提交",
+        "feedback.queued",
+        "用户通过 /feedback 发起反馈，已生成分析工单",
     )
     .ok(true)
     .data(json!({
         "reportId": report.id,
         "title": report.title,
         "repo": report.repo,
+        "source": SOURCE_MANUAL,
+        "logLines": logs.len(),
     }))
     .emit();
-    push_pending(&data_dir, report, None);
-    notify_runtime(&data_dir);
-}
-
-/// Prior steps from the failing trace, then the error itself.
-fn fragment_for(event: &ActivityEvent) -> Vec<ActivityEvent> {
-    let mut picked: Vec<_> = activity::recent_events()
-        .into_iter()
-        .rev()
-        .filter(|step| event.trace.is_some() && step.trace == event.trace && step.seq < event.seq)
-        .take(FRAGMENT_MAX - 1)
-        .collect();
-    picked.reverse();
-    picked.push(event.clone());
-    picked
+    push_pending(data_dir, report, None);
+    notify_runtime(data_dir);
+    ManualReportOutcome {
+        ok: true,
+        code: "queued".to_string(),
+        message: "已生成反馈分析工单，后台智能体会结合日志分析原因并提交 GitHub Issue".to_string(),
+        id: Some(id),
+        title: Some(title),
+    }
 }
 
 fn diagnostic_action(action: &str) -> &'static str {
@@ -1237,6 +1770,9 @@ fn build_report(event: &ActivityEvent, fragment: &[ActivityEvent]) -> PendingRep
         attempts: 0,
         last_attempt_at: None,
         reason: None,
+        source: SOURCE_AUTO.to_string(),
+        fingerprint: Some(format!("{fingerprint:016x}")),
+        user_message: None,
         local_trace: event.trace.clone(),
     }
 }
@@ -1342,6 +1878,7 @@ fn url_encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn scrub_removes_tokens_and_home_dirs() {
@@ -1816,4 +2353,241 @@ mod tests {
         core.shutdown().await;
     }
 
+    fn write_log_events(dir: &Path, events: &[ActivityEvent]) {
+        let log = activity::log_dir(dir);
+        std::fs::create_dir_all(&log).unwrap();
+        let mut lines = String::new();
+        for event in events {
+            lines.push_str(&serde_json::to_string(event).unwrap());
+            lines.push('\n');
+        }
+        std::fs::write(log.join("activity-2026-01-01.jsonl"), lines).unwrap();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn log_event(
+        ts: i64,
+        seq: u64,
+        level: &str,
+        category: &str,
+        action: &str,
+        summary: &str,
+        trace: Option<&str>,
+    ) -> ActivityEvent {
+        ActivityEvent {
+            ts,
+            seq,
+            pid: 1,
+            level: level.into(),
+            category: category.into(),
+            action: action.into(),
+            summary: summary.into(),
+            trace: trace.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn scan_logs_turns_only_new_app_errors_into_auto_tickets() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = activity::now_ms();
+        let mut prior = log_event(
+            now - 5_000,
+            1,
+            "info",
+            "channel",
+            "channel.inbound",
+            "收到渠道消息",
+            Some("t1"),
+        );
+        prior.ok = Some(true);
+        let mut engine_error = log_event(
+            now - 3_000,
+            2,
+            "error",
+            "engine",
+            "engine.error",
+            "引擎内部错误",
+            Some("t1"),
+        );
+        engine_error.code = Some("500".into());
+        let mut upstream = log_event(
+            now - 2_000,
+            3,
+            "warn",
+            "bot",
+            "outbox.failed",
+            "上游返回 520",
+            None,
+        );
+        upstream.ok = Some(false);
+        upstream.code = Some("520".into());
+        let conversation = log_event(
+            now - 4_000,
+            4,
+            "error",
+            "chat",
+            "turn.failed",
+            "对话里的错误不应上报",
+            None,
+        );
+        let feedback_noise = log_event(
+            now - 3_500,
+            5,
+            "error",
+            "feedback",
+            "feedback.failed",
+            "反馈自身的错误不应上报",
+            None,
+        );
+        let events = vec![
+            prior,
+            engine_error.clone(),
+            upstream.clone(),
+            conversation,
+            feedback_noise,
+        ];
+        write_log_events(dir.path(), &events);
+
+        let first = scan_logs(dir.path(), now);
+        assert_eq!(first.found, 2);
+        let pending = pending_reports(dir.path());
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|r| r.source == SOURCE_AUTO));
+        assert!(pending.iter().all(|r| r.fingerprint.is_some()));
+        assert!(
+            pending
+                .iter()
+                .any(|r| r.title.starts_with("[自动上报]") && r.title.contains("引擎内部错误"))
+        );
+        assert!(pending.iter().any(|r| r.title.contains("520")));
+        // The auto report carries the earlier steps of the same trace.
+        let engine_report = pending
+            .iter()
+            .find(|r| r.title.contains("引擎内部错误"))
+            .unwrap();
+        assert!(engine_report.body.contains("channel.intake"));
+        assert!(!pending.iter().any(|r| r.title.contains("对话里的错误")));
+        let state = load_scan_state(dir.path());
+        assert_eq!(state.last_scan_at, Some(now));
+        assert_eq!(state.last_found, 2);
+        assert_eq!(state.last_ts, Some(now));
+
+        // Scanning again with nothing new does not refile anything.
+        assert_eq!(scan_logs(dir.path(), now + 1_000).found, 0);
+        assert_eq!(pending_reports(dir.path()).len(), 2);
+
+        // A new error after the cursor becomes exactly one new ticket.
+        let mut fresh = log_event(
+            now + 1_500,
+            6,
+            "error",
+            "engine",
+            "engine.panic",
+            "新发生的崩溃",
+            None,
+        );
+        fresh.code = None;
+        let mut all = events;
+        all.push(fresh);
+        write_log_events(dir.path(), &all);
+        assert_eq!(scan_logs(dir.path(), now + 5_000).found, 1);
+        let pending = pending_reports(dir.path());
+        assert_eq!(pending.len(), 3);
+        assert!(pending.iter().any(|r| r.title.contains("新发生的崩溃")));
+    }
+
+    #[test]
+    fn manual_report_combines_user_words_with_matching_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = activity::now_ms();
+        let mut request = log_event(
+            now - 5_000,
+            1,
+            "info",
+            "engine",
+            "model.request",
+            "发送模型请求",
+            Some("t1"),
+        );
+        request.ok = Some(true);
+        let mut failure = log_event(
+            now - 3_000,
+            2,
+            "error",
+            "bot",
+            "model.upstream_failed",
+            "模型调用失败 HTTP 520",
+            Some("t1"),
+        );
+        failure.error = Some(
+            "HTTP 520 upstream timeout /Users/alice/project Bearer abcdefghijklmnop".into(),
+        );
+        let feedback_noise = log_event(
+            now - 2_000,
+            3,
+            "error",
+            "feedback",
+            "feedback.failed",
+            "模型调用失败的反馈噪音",
+            None,
+        );
+        write_log_events(dir.path(), &[request, failure, feedback_noise]);
+
+        let logs = collect_manual_logs(dir.path(), "模型调用失败 HTTP 520", now).unwrap();
+        assert!(logs.iter().any(|e| e.action == "model.upstream_failed"));
+        assert!(logs.iter().any(|e| e.action == "model.request"), "trace context included");
+        assert!(logs.iter().all(|e| e.category != "feedback"));
+
+        let report = build_manual_report(
+            "模型调用失败，一直报 HTTP 520\n重复发送也一样",
+            &logs,
+            "blankPen/Nia",
+            Some("chat-1"),
+        );
+        assert_eq!(report.source, SOURCE_MANUAL);
+        assert!(report.fingerprint.is_none());
+        assert_eq!(report.chat_id.as_deref(), Some("chat-1"));
+        assert!(report.title.starts_with("[用户反馈] 模型调用失败"));
+        assert!(report.body.contains("### 用户描述"));
+        assert!(report.body.contains("重复发送也一样"));
+        assert!(report.body.contains("### 最近错误日志"));
+        assert!(report.body.contains("### 相关日志片段"));
+        assert!(report.body.contains("模型调用失败 HTTP 520"));
+        assert!(report.body.contains("<redacted>"));
+        assert!(report.github_url.starts_with("https://github.com/blankPen/Nia/issues/new"));
+        for secret in ["alice", "abcdefghijklmnop"] {
+            assert!(!report.body.contains(secret), "body leaked {secret}");
+            assert!(!report.title.contains(secret), "title leaked {secret}");
+        }
+
+        // Empty logs cannot produce a manual report.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(collect_manual_logs(empty.path(), "模型调用失败", now).is_none());
+        let outcome = submit_manual(dir.path(), "   ", None);
+        assert!(!outcome.ok);
+        assert_eq!(outcome.code, "empty_message");
+    }
+
+    #[test]
+    fn manual_tickets_are_picked_up_even_when_auto_switch_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        // Default settings: the automatic scanner is off.
+        assert!(!load_settings(dir.path()).enabled);
+        let auto = build_report(&sample_event(), &[sample_event()]);
+        push_pending(dir.path(), auto, None);
+        assert!(next_pending(dir.path()).is_none());
+
+        let manual = build_manual_report(
+            "界面卡住了",
+            &[sample_event()],
+            "blankPen/Nia",
+            None,
+        );
+        let manual_id = manual.id.clone();
+        push_pending(dir.path(), manual, None);
+        let picked = next_pending(dir.path()).expect("manual ticket is picked up");
+        assert_eq!(picked.id, manual_id);
+        assert_eq!(picked.source, SOURCE_MANUAL);
+    }
 }
