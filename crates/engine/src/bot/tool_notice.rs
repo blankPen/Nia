@@ -108,6 +108,15 @@ pub(crate) fn action_label(name: &str, input: &Value) -> String {
         "bot_request_plan" => "规划本轮请求".into(),
         "bot_request_materialize" => "把请求规划物化成 Issue".into(),
         "bot_heartbeat_submit" => "提交心跳结果".into(),
+        "bot_skill_list" => "查看可用 skill".into(),
+        "bot_skill_read" => match arg_str(input, "name") {
+            Some(name) => format!("读取 skill「{}」", clip(name, 30)),
+            None => "读取 skill".into(),
+        },
+        "bot_skill_install" => match arg_str(input, "skill").or_else(|| arg_str(input, "source")) {
+            Some(target) => format!("安装 skill「{}」", clip(target, 30)),
+            None => "安装 skill".into(),
+        },
         other => format!("调用工具 {}", clip(other, 40)),
     }
 }
