@@ -555,6 +555,7 @@
       "position": "{i} of {n}"
     },
     "composer": {
+      "heartbeat_read_only": "Heartbeat history · read-only",
       "access": {
         "label": "Access",
         "supervised": "Supervised",
@@ -4212,6 +4213,12 @@
       "group_done": "Completed",
       "group_cancelled": "Cancelled",
       "group_archived": "Archived",
+      "archived_status": "Before archive: {status}",
+      "manual_title": "Confirm delivery by hand",
+      "manual_hint": "This closes the ticket on your confirmation. It does not record that CI passed or the PR was merged.",
+      "manual_pr": "Pull request URL",
+      "manual_note": "What did you check or accept?",
+      "manual_confirm": "Confirm and close",
       "status_waiting": "Waiting",
       "status_running": "In progress",
       "status_todo": "Todo",
@@ -4567,6 +4574,9 @@
       "heartbeat_max_suggestions": "Pending suggestion limit",
       "heartbeat_max_suggestions_hint": "How many pending suggestions to keep at once.",
       "heartbeat_open": "Configure heartbeat",
+      "heartbeat_history": "Run history",
+      "heartbeat_no_history": "No heartbeat runs yet",
+      "heartbeat_history_failed": "Could not open heartbeat history",
       "heartbeat_quiet_end": "Quiet ends",
       "heartbeat_quiet_end_hint": "Local time; quiet hours end at the start of this hour (exclusive).",
       "heartbeat_quiet_start": "Quiet starts",

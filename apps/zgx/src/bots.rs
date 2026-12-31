@@ -330,6 +330,25 @@ fn decorate_ticket_details(answer: &mut Json) {
         "evidenceKey": evidence_key,
         "actions": actions,
     });
+    if answer.get("manualConfirmation").is_none() {
+        let closed = matches!(ticket["status"].as_str(), Some("done" | "cancelled"));
+        let archived = ticket["archived"].as_bool().unwrap_or(false);
+        let blocked = answer
+            .get("unresolvedAction")
+            .is_some_and(|value| !value.is_null());
+        let turn_active = answer
+            .pointer("/view/worker/turnInFlight")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        answer["manualConfirmation"] = json!(
+            ticket["completionPolicy"].as_str() == Some("verified-pull-request")
+                && !closed
+                && !archived
+                && !blocked
+                && !turn_active
+                && matches!(state, "waiting-external" | "needs-decision" | "unknown" | "paused")
+        );
+    }
 }
 
 fn to_value(rows: &[Json]) -> Value {

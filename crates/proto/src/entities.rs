@@ -326,6 +326,8 @@ pub struct Chat {
     /// session/activity lists even before (or without) seeing the Bot row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bot_heartbeat: bool,
 }
 
 /// A chat put to sleep ([`Chat::sleep`]).

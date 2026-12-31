@@ -193,27 +193,24 @@ async fn dispatch_ticket_inner(
             (worktree.path.clone(), worktree.branch.clone(), Some(worktree.clone()))
         }
         CheckoutMode::Worktree => {
-            // The ticket's base branch may have been renamed or deleted since
-            // it was opened: say so in the person's words before git does.
-            if let Some(problem) = deps
-                .repos
-                .base_branch_problem(
-                    Path::new(&space.path),
-                    &ticket.project.alias,
-                    &ticket.project.base_branch,
-                )
-                .await
-            {
-                give_up(deps, ticket_id, &lease, None, &problem);
-                return Err(EngineError::Other(problem));
-            }
+            let base_sha = match deps.repos.bot_worktree_base(
+                Path::new(&space.path), &ticket.project.base_branch,
+            ).await {
+                Ok(sha) => sha,
+                Err(error) => {
+                    let note = format!("项目「{}」的基分支「{}」不可用：{error}",
+                        ticket.project.alias, ticket.project.base_branch);
+                    give_up(deps, ticket_id, &lease, None, &note);
+                    return Err(EngineError::Other(note));
+                }
+            };
             let name = BranchName {
                 namespace: "nia".to_string(),
                 slug: worker_slug(&ticket),
             };
             let made = match deps
                 .repos
-                .create_worktree_named(Path::new(&space.path), &ticket.project.base_branch, &name)
+                .create_worktree_named(Path::new(&space.path), &base_sha, &name)
                 .await
             {
                 Ok(made) => made,
@@ -234,6 +231,7 @@ async fn dispatch_ticket_inner(
                 &space.path,
                 &worktree,
                 &ticket.project.base_branch,
+                Some(&base_sha),
             ) {
                 let _ = deps
                     .repos

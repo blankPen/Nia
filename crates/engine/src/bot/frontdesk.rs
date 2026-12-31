@@ -38,8 +38,15 @@ pub(crate) fn is_notice_id(id: &str) -> bool {
 }
 
 pub(crate) fn is_internal_id(id: &str) -> bool {
-    [NOTICE, HEARTBEAT, FEISHU, WORKER_PACKET, OUTCOME_WAKE]
+    [NOTICE, HEARTBEAT, FEISHU, WORKER_PACKET, OUTCOME_WAKE, WORKER_CONTROL]
         .iter().any(|prefix| id.starts_with(prefix))
+}
+
+/// Ids a caller must never mint for a message of its own: every engine-owned
+/// prefix (including worker control rows) and the two forms the desktop
+/// composer reserves for itself. Internal queue paths mint these themselves.
+pub(crate) fn is_forged_internal_id(id: &str) -> bool {
+    is_internal_id(id) || id.starts_with("desk-bot-command-") || id.starts_with("desk-bot-row-")
 }
 
 /// Keep the trusted body offset outside the editable prompt, including
@@ -78,7 +85,7 @@ pub(crate) enum MessageOrigin {
 /// 只看消息 ID 前缀与可信头部长度，不信模型转述。`feishu_id` 里的头部长度
 /// 在入队时写入，排队/重启后仍能切出真正的用户原话。
 pub(crate) fn message_origin(chat_id: &str, id: &str, prompt: &str) -> MessageOrigin {
-    if [NOTICE, HEARTBEAT, WORKER_PACKET, OUTCOME_WAKE]
+    if [NOTICE, HEARTBEAT, WORKER_PACKET, OUTCOME_WAKE, WORKER_CONTROL]
         .iter().any(|prefix| id.starts_with(prefix))
     {
         return MessageOrigin::Notice;

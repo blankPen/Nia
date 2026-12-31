@@ -205,6 +205,7 @@ pub struct BotWorktree {
     pub branch: String,
     /// The branch the worktree was cut from.
     pub base_branch: String,
+    pub base_sha: Option<String>,
     /// One of the `WORKTREE_*` states.
     pub state: String,
     pub created_at: DateTime<Utc>,
@@ -1306,6 +1307,11 @@ impl BotStore {
                 .optional()?
                 .ok_or_else(|| StoreError::NoSuchTicket(ticket_id.to_string()))?;
             require_current_state(&current, None)?;
+            if current.completion_policy == TicketCompletionPolicy::VerifiedPullRequest {
+                return Err(StoreError::Invalid(
+                    "use a versioned outcome command or worker projection".into(),
+                ));
+            }
             if current.status != TicketStatus::Waiting {
                 return Err(StoreError::Invalid(format!(
                     "can't update the need of a {} ticket: it is not waiting",
@@ -1382,6 +1388,13 @@ impl BotStore {
                 "UPDATE tickets SET archived = ?2 WHERE id = ?1",
                 params![ticket_id, i64::from(archived)],
             )?;
+            if archived {
+                tx.execute(
+                    "UPDATE bot_suggestions SET status = 'expired', updated_at = ?2
+                     WHERE ticket_id = ?1 AND status = 'pending'",
+                    params![ticket_id, Utc::now().timestamp()],
+                )?;
+            }
             insert_event(
                 &tx,
                 &TicketEvent {
@@ -1396,39 +1409,6 @@ impl BotStore {
             let updated = tx.query_row("SELECT * FROM tickets WHERE id = ?1", [ticket_id], read_ticket_row)?;
             tx.commit()?;
             Ok(updated)
-        })
-    }
-
-    /// Remove a ticket and everything the ledger kept about it: its events,
-    /// dispatches, worktrees, triggers, delivery records and worker snapshot.
-    /// The Bot row and the worker chat live elsewhere; the caller deals with
-    /// the chat.
-    pub fn delete_ticket(&self, ticket_id: &str) -> Result<bool> {
-        self.with(|conn| {
-            let transaction = conn.transaction()?;
-            for table in [
-                "ticket_events",
-                "ticket_dispatches",
-                "bot_worktrees",
-                "bot_triggers",
-                "bot_delivery",
-                "bot_delivery_events",
-                "bot_worker_snapshots",
-            ] {
-                transaction.execute(
-                    &format!("DELETE FROM {table} WHERE ticket_id = ?1"),
-                    [ticket_id],
-                )?;
-            }
-            transaction.execute(
-                "DELETE FROM topic_aliases WHERE topic_binding_id IN
-                   (SELECT id FROM topic_bindings WHERE ticket_id = ?1)",
-                [ticket_id],
-            )?;
-            transaction.execute("DELETE FROM topic_bindings WHERE ticket_id = ?1", [ticket_id])?;
-            let removed = transaction.execute("DELETE FROM tickets WHERE id = ?1", [ticket_id])?;
-            transaction.commit()?;
-            Ok(removed > 0)
         })
     }
 
@@ -2023,8 +2003,18 @@ impl BotStore {
         dedupe_since: DateTime<Utc>,
     ) -> Result<Option<crate::model::StoredSuggestion>> {
         self.with(|conn| {
-            let transaction = conn.transaction()?;
+            let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let now = Utc::now();
+            for target in [ticket_id, action.ticket_id.as_deref()].into_iter().flatten() {
+                let owned: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?1 AND bot_id = ?2 AND archived = 0)",
+                    params![target, bot_id],
+                    |row| row.get(0),
+                )?;
+                if !owned {
+                    return Ok(None);
+                }
+            }
             if !dedupe_key.is_empty() {
                 let seen: i64 = transaction.query_row(
                     "SELECT COUNT(*) FROM bot_suggestions
@@ -3046,14 +3036,16 @@ impl BotStore {
         repo_path: &str,
         worktree: &WorktreeRef,
         base_branch: &str,
+        base_sha: Option<&str>,
     ) -> Result<()> {
         self.with(|conn| {
             let now = Utc::now().timestamp();
             conn.execute(
                 "INSERT INTO bot_worktrees (ticket_id, attempt_key, repo_path, path, branch,
-                     base_branch, state, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+                     base_branch, base_sha, state, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
                  ON CONFLICT(path) DO UPDATE SET
+                     base_sha = COALESCE(excluded.base_sha, bot_worktrees.base_sha),
                      state = excluded.state,
                      attempt_key = excluded.attempt_key,
                      updated_at = excluded.updated_at",
@@ -3064,6 +3056,7 @@ impl BotStore {
                     worktree.path,
                     worktree.branch,
                     base_branch,
+                    base_sha,
                     WORKTREE_ACTIVE,
                     now,
                 ],
@@ -3076,7 +3069,7 @@ impl BotStore {
     pub fn worktrees(&self, state: Option<&str>) -> Result<Vec<BotWorktree>> {
         self.with(|conn| {
             let mut statement = conn.prepare(
-                "SELECT id, ticket_id, attempt_key, repo_path, path, branch, base_branch, state,
+                "SELECT id, ticket_id, attempt_key, repo_path, path, branch, base_branch, base_sha, state,
                         created_at, updated_at
                  FROM bot_worktrees
                  WHERE (?1 IS NULL OR state = ?1)
@@ -3092,7 +3085,7 @@ impl BotStore {
     pub fn worktree(&self, path: &str) -> Result<Option<BotWorktree>> {
         self.with(|conn| {
             conn.query_row(
-                "SELECT id, ticket_id, attempt_key, repo_path, path, branch, base_branch, state,
+                "SELECT id, ticket_id, attempt_key, repo_path, path, branch, base_branch, base_sha, state,
                         created_at, updated_at
                  FROM bot_worktrees WHERE path = ?1",
                 [path],
@@ -3108,7 +3101,7 @@ impl BotStore {
         self.with(|conn| {
             let mut statement = conn.prepare(
                 "SELECT w.id, w.ticket_id, w.attempt_key, w.repo_path, w.path, w.branch,
-                        w.base_branch, w.state, w.created_at, w.updated_at
+                        w.base_branch, w.base_sha, w.state, w.created_at, w.updated_at
                  FROM bot_worktrees w
                  LEFT JOIN tickets t ON t.id = w.ticket_id
                  WHERE w.state IN (?1, ?2)
@@ -3484,6 +3477,18 @@ impl BotStore {
                     |row| row.get(0),
                 )
                 .optional()?)
+        })
+    }
+
+    /// Every registered heartbeat session and the Bot that owns it.
+    pub fn all_heartbeat_sessions(&self) -> Result<Vec<(String, String)>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT chat_id, bot_id FROM heartbeat_sessions ORDER BY created_at, chat_id",
+            )?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
         })
     }
 
@@ -5407,6 +5412,7 @@ fn read_worktree_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotWorktree> {
         path: row.get("path")?,
         branch: row.get("branch")?,
         base_branch: row.get("base_branch")?,
+        base_sha: row.get("base_sha")?,
         state: row.get("state")?,
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),
@@ -5446,12 +5452,14 @@ fn home_event_id(source: &str, message_id: &str, quote: &str, intent: &str) -> S
 pub(crate) fn insert_ticket(conn: &Connection, new: &NewTicket) -> Result<Ticket> {
     // Tickets share one primary key, even across Bots.
     let number: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(number), 0) + 1 FROM tickets",
+        "UPDATE bot_ticket_sequence SET last_number = last_number + 1
+         WHERE singleton = 1 RETURNING last_number",
         [],
         |row| row.get(0),
     )?;
     let now = Utc::now();
-    let id = crate::ids::ticket_id(number as u32);
+    let id = crate::ids::ticket_id(u32::try_from(number)
+        .map_err(|_| StoreError::Invalid("工单编号已耗尽".into()))?);
     conn.execute(
         "INSERT INTO tickets (id, number, bot_id, title, brief, done_means, request,
              status, control_stage, need_kind, need_note, need_question, need_options,
@@ -5523,7 +5531,6 @@ fn verified_target_matches(ticket: &Ticket, expected: &Ticket) -> bool {
 }
 
 const DEVICE_WORKER_LIMIT: u32 = 5;
-const DECISION_BACKLOG_LIMIT: u32 = 3;
 
 fn dispatch_has_room(conn: &Connection, ticket: &Ticket) -> Result<bool> {
     let limits = conn.query_row(
@@ -5547,14 +5554,7 @@ fn dispatch_has_room(conn: &Connection, ticket: &Ticket) -> Result<bool> {
     {
         return Ok(false);
     }
-    let decision_backlog: u32 = conn.query_row(
-        "SELECT COUNT(*) FROM tickets WHERE bot_id = ?1 AND status = 'waiting'
-         AND archived = 0 AND need_kind IS NOT NULL AND need_kind != 'external'
-         AND id != ?2",
-        params![ticket.bot_id, ticket.id],
-        |row| row.get(0),
-    )?;
-    Ok(decision_backlog < DECISION_BACKLOG_LIMIT)
+    Ok(true)
 }
 
 fn candidate_bot_is_paused(conn: &Connection, bot_id: &str) -> Result<bool> {
@@ -7037,12 +7037,11 @@ mod tests {
     }
 
     #[test]
-    fn pending_decisions_reduce_one_bots_capacity_without_tying_up_the_device() {
+    fn pending_decisions_do_not_block_new_workers() {
         let store = store();
         store.upsert_bot(&bot("bot_1", "Desk")).unwrap();
-        store.upsert_bot(&bot("bot_2", "Other Desk")).unwrap();
         let duration = std::time::Duration::from_secs(90);
-        for number in 0..DECISION_BACKLOG_LIMIT {
+        for number in 0..4 {
             let created = store.create_ticket(&ticket(&format!("needs review {number}"))).unwrap();
             store.set_ticket_status(&created.id, TicketStatus::Running, None, "bot").unwrap();
             store.set_ticket_status(
@@ -7056,15 +7055,8 @@ mod tests {
                 "worker",
             ).unwrap();
         }
-        let first = store.create_ticket(&ticket("first")).unwrap();
-        let mut other = ticket("independent");
-        other.bot_id = "bot_2".into();
-        let independent = store.create_ticket(&other).unwrap();
-        assert!(matches!(
-            store.claim_ticket(&first.id, "event", "engine", duration),
-            Err(StoreError::DispatchAtCapacity),
-        ));
-        assert!(store.claim_ticket(&independent.id, "event", "engine", duration)
+        let next = store.create_ticket(&ticket("next")).unwrap();
+        assert!(store.claim_ticket(&next.id, "event", "engine", duration)
             .unwrap().is_some());
     }
 
@@ -7379,7 +7371,7 @@ mod tests {
             branch: "nia/NIA-1".into(),
         };
         store
-            .record_worktree(&ticket_id, None, "/tmp/repo", &worktree, "main")
+            .record_worktree(&ticket_id, None, "/tmp/repo", &worktree, "main", None)
             .unwrap();
         assert!(store.orphan_worktrees().unwrap().is_empty(), "the ticket still wants it");
         // The ticket ran: a worker was dispatched and then finished it.
@@ -7417,10 +7409,10 @@ mod tests {
             branch: "nia/NIA-1".into(),
         };
         store
-            .record_worktree(&ticket_id, Some("dp_1"), "/tmp/repo", &worktree, "main")
+            .record_worktree(&ticket_id, Some("dp_1"), "/tmp/repo", &worktree, "main", None)
             .unwrap();
         store
-            .record_worktree(&ticket_id, Some("dp_2"), "/tmp/repo", &worktree, "main")
+            .record_worktree(&ticket_id, Some("dp_2"), "/tmp/repo", &worktree, "main", None)
             .unwrap();
         assert_eq!(store.worktrees(None).unwrap().len(), 1);
         store.set_worktree_state("/tmp/wt/NIA-1", WORKTREE_CLEANED).unwrap();
@@ -8244,15 +8236,18 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_ticket_removes_it_and_its_ledger_rows() {
+    fn archiving_preserves_ticket_history_and_ticket_numbers_are_not_reused() {
         let store = store();
-        let created = store.create_ticket(&ticket("delete me")).unwrap();
+        let created = store.create_ticket(&ticket("keep my history")).unwrap();
         store.set_ticket_archived(&created, true).unwrap();
-        assert!(!store.events(&created.id).unwrap().is_empty());
-        assert!(store.delete_ticket(&created.id).unwrap());
-        assert!(store.ticket(&created.id).unwrap().is_none());
-        assert!(store.events(&created.id).unwrap().is_empty());
-        assert!(!store.delete_ticket(&created.id).unwrap());
+        assert!(store.ticket(&created.id).unwrap().unwrap().archived);
+        assert!(store.events(&created.id).unwrap().iter().any(|event| event.kind == "archived"));
+        store.with(|conn| {
+            conn.execute("DELETE FROM tickets WHERE id = ?1", [&created.id])?;
+            Ok(())
+        }).unwrap();
+        let next = store.create_ticket(&ticket("next")).unwrap();
+        assert_eq!(next.number, created.number + 1);
     }
 
     #[test]
@@ -8626,6 +8621,7 @@ mod tests {
     fn suggestions_respect_cap_and_dedupe_window() {
         let store = store();
         store.upsert_bot(&bot("bot_1", "Code Steward")).unwrap();
+        store.create_ticket(&ticket("suggestion target")).unwrap();
         let now = Utc::now();
         let expires = now + chrono::Duration::days(7);
         let since = now - chrono::Duration::days(7);

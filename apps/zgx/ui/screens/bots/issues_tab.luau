@@ -43,6 +43,12 @@ local TARGET: { [string]: boolean } = { todo = true, done = true, cancelled = tr
 local dragging = ui.state("bots_issues_dragging", "")
 local drop_over = ui.state("bots_issues_drop_over", "")
 local status_pick = ui.state("bots_issues_status_pick", "")
+local manual_open = ui.state("bots_issue_manual_open", false)
+local manual_target = ui.state("bots_issue_manual_target", {} :: any)
+local manual_pr = ui.state("bots_issue_manual_pr", "")
+local manual_note = ui.state("bots_issue_manual_note", "")
+local manual_error = ui.state("bots_issue_manual_error", "")
+local manual_busy = ui.state("bots_issue_manual_busy", false)
 
 -- The groups, in the order the tab stacks them. `waiting` (a question for a
 -- person) first, as Multica puts Awaiting Decision over the work underway;
@@ -159,14 +165,68 @@ local function change_status(ticket_id: string, status: string, wanted: string, 
 		ticketId = ticket_id,
 		status = wanted,
 		targetDeviceId = device,
-	}):after(function()
-		bots.refresh()
+		prepareManual = if wanted == "done" then true else nil,
+	}):after(function(result: any)
+		if result and result.manualConfirmationRequired then
+			manual_target:set({ ticket = ticket_id, device = device, preview = result })
+			manual_pr:set(result.pullRequest or "")
+			manual_note:set("")
+			manual_error:set("")
+			manual_open:set(true)
+		else
+			bots.refresh()
+		end
 	end, function()
 		toast.show {
 			title = ui.t("bots.issues.status_failed"):get(),
 			tone = "danger",
 		}
 	end)
+end
+
+local function manual_dialog(): Node
+	return ds.Dialog {
+		id = "bots-issue-manual-completion",
+		open = manual_open,
+		title = ui.t("bots.issues.manual_title"):get(),
+		size = "sm",
+		ui.column {
+			gap = "$space.2",
+			ds.Text { ui.t("bots.issues.manual_hint"):get(), wrap = true },
+			ds.TextField { value = manual_pr, placeholder = ui.t("bots.issues.manual_pr"):get(), w_full = true },
+			ds.TextArea { value = manual_note, placeholder = ui.t("bots.issues.manual_note"):get(), rows = 2, w_full = true },
+			ds.Text { manual_error, tone = "danger", wrap = true },
+		},
+		confirm = {
+			label = ui.t("bots.issues.manual_confirm"):get(),
+			busy = manual_busy,
+			disabled = ui.computed(function(): boolean
+				return manual_pr:get():match("%S") == nil or manual_note:get():match("%S") == nil
+			end),
+			on_click = function()
+				local target = manual_target:get()
+				manual_busy:set(true)
+				manual_error:set("")
+				bots.call("SetTicketStatus", {
+					ticketId = target.ticket,
+					targetDeviceId = target.device,
+					status = "done",
+					goalRevision = target.preview.goalRevision,
+					controlRevision = target.preview.controlRevision,
+					resultRevision = target.preview.resultRevision,
+					pullRequest = manual_pr:get(),
+					note = manual_note:get(),
+				}):after(function()
+					manual_busy:set(false)
+					manual_open:set(false)
+					bots.refresh()
+				end, function(err: any)
+					manual_busy:set(false)
+					manual_error:set(if type(err) == "string" and err ~= "" then err else ui.t("bots.issues.status_failed"):get())
+				end)
+			end,
+		},
+	}
 end
 
 -- Whether a carried ticket can land on `key`'s group: only a ticket this
@@ -196,26 +256,14 @@ local function archive(ticket: bots.TicketSummary)
 	end)
 end
 
-local function delete(ticket: bots.TicketSummary)
-	bots.call("DeleteTicket", {
-		ticketId = ticket.id,
-		targetDeviceId = bots.owner_device(ticket),
-	}):after(function()
-		bots.refresh()
-	end, function()
-		toast.show {
-			title = ui.t("bots.issues.delete_failed"):get(),
-			tone = "danger",
-		}
-	end)
-end
-
 -- What sits before a row's actions: the canonical status of a waiting
 -- issue (what it waits for is in its need), the alias on something
 -- underway, or the state an archived issue had.
 local function meta_of(ticket: bots.TicketSummary): string
 	if ticket.archived == true then
-		return if ticket.status and ticket.status ~= "" then status_name(ticket.status) else ""
+		return if ticket.status and ticket.status ~= ""
+			then ui.t("bots.issues.archived_status", { status = status_name(ticket.status) }):get()
+			else ""
 	end
 	if ticket.status == "waiting" then
 		if bots.ticket_state(ticket) == "waiting-external" then
@@ -553,15 +601,6 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 						archive(ticket)
 					end,
 				},
-				ds.IconButton {
-					label = ui.t("bots.issues.delete"):get(),
-					icon = "trash-bin-minimalistic",
-					size = "sm",
-					tone = "danger",
-					on_click = function()
-						delete(ticket)
-					end,
-				},
 			},
 		},
 	}
@@ -768,6 +807,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 		h_full = true,
 		min_h = 0,
 		details.dialog(),
+		manual_dialog(),
 		ui.row {
 			w_full = true,
 			shrink = 0,

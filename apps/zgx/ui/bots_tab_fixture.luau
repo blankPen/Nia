@@ -21,6 +21,10 @@ local saved_soul = ui.state("fixture_saved_soul", "")
 -- (The prompt file the page asked to open, as the panel's files tab would
 -- take it.)
 local opened_file = ui.state("fixture_opened_file", "")
+local opened_heartbeat = ui.state("fixture_opened_heartbeat", "")
+require("@app/screens/shell/route").open_session = function(chat_id: string)
+	opened_heartbeat:set(chat_id)
+end
 local hidden_projects = ui.state("fixture_hidden_projects", {})
 local saved_native = ui.state("fixture_saved_native", {} :: any)
 local saved_credential = ui.state("fixture_saved_credential", {} :: any)
@@ -120,6 +124,7 @@ bots.call = function(method: string, params: any?): any
 			after = function(_self: any, ok: (any) -> (), _err: any)
 				ok({
 					id = "bot_01",
+					heartbeatChatId = "heartbeat-chat",
 					name = saved_name:get(),
 					harness = "claude-code",
 					soulText = "Keeps the relay's tests green.",

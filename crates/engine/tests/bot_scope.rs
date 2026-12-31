@@ -9,6 +9,7 @@ mod bot_turn;
 use std::sync::Arc;
 
 use nia_engine::{default_registry, EngineCore, EngineProfile, HarnessId};
+use nia_proto::Device;
 use nia_rpc::{Caller, RpcError, RpcReply, RpcService, agent_service, memory_client, with_caller};
 
 /// What the relay's guard does to a peer's calls: serve them as
@@ -460,6 +461,16 @@ async fn a_peer_edits_tickets_but_not_the_bot_and_an_agent_cannot_forward() {
         assert!(status.success(), "git {args:?}");
     }
     let core = open(dir.path());
+    core.workspace.upsert_device_row(&Device {
+        id: "dev-other".into(),
+        name: "Laptop".into(),
+        platform: "macos".into(),
+        last_seen_at: None,
+        created_at: None,
+        version: None,
+        cursor_sdk_version: None,
+        capabilities: Vec::new(),
+    });
     core.workspace
         .create_space(
             "space-1",
@@ -574,13 +585,10 @@ async fn a_peer_edits_tickets_but_not_the_bot_and_an_agent_cannot_forward() {
     let deleted: Value = as_peer("DeleteTicket", json!({ "ticketId": ticket_id }))
         .await
         .unwrap();
-    assert_eq!(deleted["deleted"], true, "{deleted}");
-    assert!(
-        as_peer("GetTicket", json!({ "ticketId": ticket_id }))
-            .await
-            .is_err(),
-        "the deleted ticket is still there"
-    );
+    assert_eq!(deleted["deleted"], false, "{deleted}");
+    assert_eq!(deleted["archived"], true, "{deleted}");
+    let retained: Value = as_peer("GetTicket", json!({ "ticketId": ticket_id })).await.unwrap();
+    assert_eq!(retained["ticket"]["archived"], true, "{retained}");
 }
 
 #[tokio::test]

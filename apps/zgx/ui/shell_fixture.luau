@@ -1712,23 +1712,18 @@ local bots_account = require("@account/bots")
 local bots_account_last = ui.state("bots_account.last", {} :: any)
 bots_account.call = function(method: string, params: any?): any
 	bots_account_last:set({ method = method, params = params })
-	if method == "DeleteTicket" and params and type(params.ticketId) == "string" then
-		local now = bots_account.tickets_now:peek()
-		local tickets = {}
-		for _, ticket in now.tickets or {} do
-			if ticket.id ~= params.ticketId then
-				table.insert(tickets, ticket)
-			end
-		end
-		bots_account.tickets_now:set({ state = now.state or "ready", tickets = tickets })
-		return { after = function(_: any, ok: (any) -> ()) ok({ deleted = true }) end }
-	end
 	if method == "SetTicketStatus" and params and type(params.ticketId) == "string" and type(params.status) == "string" then
 		local now = bots_account.tickets_now:peek()
 		local tickets = table.clone(now.tickets or {})
 		local next_ticket: any = nil
 		for i, ticket in tickets do
 			if ticket.id == params.ticketId then
+				if ticket.completionPolicy == "verified-pull-request" and params.prepareManual then
+					return { after = function(_: any, ok: (any) -> ()) ok({
+						manualConfirmationRequired = true, goalRevision = 1, controlRevision = 2,
+						resultRevision = 3, pullRequest = ticket.pullRequest,
+					}) end }
+				end
 				next_ticket = table.clone(ticket)
 				next_ticket.status = params.status
 				next_ticket.needKind = nil
