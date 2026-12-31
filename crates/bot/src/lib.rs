@@ -59,7 +59,7 @@ pub use model::{
 pub use projection::{SessionFact, TicketProjection, completion_met, project};
 pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
 pub use store::{
-    BotStore, BotWorktree, DispatchLease, Recovery, StoreError, DISPATCH_CLAIMED,
+    BotStore, BotWorktree, DispatchLease, MergeReviewClaim, MergeReviewRecord, Recovery, StoreError, DISPATCH_CLAIMED,
     DISPATCH_DISPATCHED, DISPATCH_FAILED, DISPATCH_FINISHED, DISPATCH_LOST, DISPATCH_RELEASED,
     WORKTREE_ACTIVE, WORKTREE_CLEANED, WORKTREE_PENDING_CLEANUP, ticket_intent,
     NewScheduledRun, NewScheduledTask, ScheduledTaskPatch,

@@ -52,7 +52,6 @@ pub struct Incoming {
     pub attachments: Vec<String>,
     /// Projects this principal may name for this request.
     pub projects: Vec<ProjectBinding>,
-    pub grant_revisions: std::collections::BTreeMap<String, u64>,
     pub worker: Option<WorkerTarget>,
 }
 
@@ -114,6 +113,10 @@ pub struct Proposal {
     pub scope: String,
     pub project: String,
     pub acceptance: String,
+    /// Optional locator: an excerpt (from this or an earlier turn) that points
+    /// at the user's words. Missing or paraphrased values never block a plan;
+    /// the item is already traceable through `requestId`.
+    #[serde(default)]
     pub source_ref: String,
     #[serde(default)]
     pub branch_slug: String,
@@ -201,6 +204,19 @@ fn load_items(conn: &Connection, id: &str) -> Result<Vec<Item>> {
     )?;
     let rows = statement.query_map([id], read_item)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Match a project named by the Bot against the projects this request may use.
+/// Accepts either the canonical `spaceId` or the alias shown on the board.
+pub fn resolve_project<'a>(
+    projects: &'a [ProjectBinding], wanted: &str,
+) -> Option<&'a ProjectBinding> {
+    let wanted = wanted.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    projects.iter().find(|project| project.space_id == wanted)
+        .or_else(|| projects.iter().find(|project| project.alias.eq_ignore_ascii_case(wanted)))
 }
 
 impl BotStore {
@@ -337,7 +353,9 @@ impl BotStore {
                 return Err(StoreError::Invalid("plan requires 1–16 items".into()));
             }
             for (ordinal, proposal) in proposals.iter().enumerate() {
-                let Some(project) = projects.iter().find(|project| project.space_id == proposal.project) else {
+                // The Bot may name a project by alias or spaceId; store the
+                // canonical spaceId so materialize validates the same value.
+                let Some(project) = resolve_project(projects, &proposal.project) else {
                     return Err(StoreError::Invalid("project is outside the request's scope".into()));
                 };
                 if proposal.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
@@ -349,17 +367,17 @@ impl BotStore {
                         ordinal + 1
                     )));
                 }
-                let quote = proposal.source_ref.trim();
                 if proposal.goal.trim().is_empty() || proposal.scope.trim().is_empty()
-                    || proposal.acceptance.trim().is_empty() || quote.is_empty()
-                    || !words.contains(quote)
+                    || proposal.acceptance.trim().is_empty()
                 {
                     return Err(StoreError::Invalid(format!("invalid plan item {}", ordinal + 1)));
                 }
+                let mut stored = proposal.clone();
+                stored.project = project.space_id.clone();
                 tx.execute(
                     "INSERT INTO bot_request_items (item_id, request_id, ordinal, proposal)
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![crate::new_ulid(), id, ordinal as u32, json(proposal)?],
+                    params![crate::new_ulid(), id, ordinal as u32, json(&stored)?],
                 )?;
             }
             tx.execute("UPDATE bot_requests SET plan_rev = 1 WHERE id = ?1", [id])?;
@@ -392,19 +410,6 @@ impl BotStore {
                 .into_iter()
                 .find(|project| project.space_id == item.proposal.project)
                 .ok_or_else(|| StoreError::Invalid("item project is outside the request's scope".into()))?;
-            if item.proposal.completion_policy == TicketCompletionPolicy::VerifiedPullRequest {
-                let active: Option<u64> = tx.query_row(
-                    "SELECT revision FROM bot_outcome_grants
-                     WHERE bot_id = ?1 AND space_id = ?2 AND base_branch = ?3
-                       AND mode <> 'observe' AND expires_at > ?4",
-                    params![request.incoming.bot_id, project.space_id, project.base_branch,
-                        Utc::now().timestamp()],
-                    |row| row.get(0),
-                ).optional()?;
-                if active != request.incoming.grant_revisions.get(&project.space_id).copied() {
-                    return Err(StoreError::Invalid("项目授权在消息接收后已变化，请重新确认并发起任务".into()));
-                }
-            }
             let new = NewTicket {
                 bot_id: request.incoming.bot_id,
                 title: item.proposal.goal,
@@ -454,8 +459,6 @@ mod tests {
             text: text.into(),
             attachments: vec![],
             projects: vec![project("space_a"), project("space_b")],
-            grant_revisions: ["space_a".to_string(), "space_b".to_string()]
-                .into_iter().map(|id| (id, 1)).collect(),
             worker: None,
         }
     }
@@ -510,15 +513,30 @@ mod tests {
     }
 
     #[test]
-    fn plan_rejects_unknown_project_and_invented_quote() {
+    fn plan_rejects_unknown_project_and_accepts_alias_or_missing_locator() {
         let store = BotStore::open_in_memory().unwrap();
-        let request = store.accept_request(&desktop("m2", "修一")).unwrap();
+        let mut incoming = desktop("m2", "单独开一个工单重新好好设计实现下吧");
+        incoming.projects[0].alias = "nia".into();
+        let request = store.accept_request(&incoming).unwrap();
         store.finish_request_handoff(&request.id, None).unwrap();
         let mut wrong_project = proposal("修一", "修一");
         wrong_project.project = "space_other".into();
-        assert!(store.submit_request_plan(&request.id, "修一", &[wrong_project]).is_err());
-        assert!(store.submit_request_plan(&request.id, "修一", &[proposal("修一", "假的原文")]).is_err());
+        assert!(store.submit_request_plan(&request.id, &incoming.text, &[wrong_project]).is_err());
         assert!(store.request_plan(&request.id).unwrap().is_empty());
+
+        // The Bot may name the project by its board alias, and the locator is
+        // optional: a paraphrase or empty sourceRef never blocks the plan.
+        let mut by_alias = proposal("重新设计", "");
+        by_alias.project = "nia".into();
+        let mut paraphrased = proposal("补实现", "上一轮说的设计方案");
+        paraphrased.project = "space_a".into();
+        let items = store
+            .submit_request_plan(&request.id, &incoming.text, &[by_alias, paraphrased])
+            .unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|item| item.proposal.project == "space_a"));
+        assert_eq!(items[0].proposal.source_ref, "");
+        assert_eq!(items[1].proposal.source_ref, "上一轮说的设计方案");
     }
 
     #[test]
@@ -577,44 +595,6 @@ mod tests {
         let worker_request = store.accept_request(&fresh).unwrap();
         store.finish_request_handoff(&worker_request.id, None).unwrap();
         assert!(store.submit_request_plan(&worker_request.id, "改一下", &[proposal("改一下", "改一下")]).is_err());
-    }
-
-    #[test]
-    fn a_verified_plan_cannot_materialize_after_its_grant_is_revoked() {
-        let store = BotStore::open_in_memory().unwrap();
-        let mut incoming = desktop("m7", "开个 PR");
-        incoming.projects[0].checkout = crate::CheckoutMode::Worktree;
-        let bot = crate::Bot {
-            id: "bot_1".into(),
-            name: "Desk".into(),
-            folder: "desk".into(),
-            harness: nia_proto::HarnessId::Mock,
-            model: None,
-            home_chat_id: Some("home".into()),
-            policy: Default::default(),
-            projects: incoming.projects.clone(),
-            paused: false,
-            avatar: None,
-            device_id: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        };
-        store.upsert_bot(&bot).unwrap();
-        let approved = store.set_outcome_grant(0, &nia_proto::bot::OutcomeGrant {
-            bot_id: bot.id, space_id: "space_a".into(), repository: "acme/nia".into(),
-            base_branch: "main".into(), mode: nia_proto::bot::OutcomeAutomation::RepairConflicts,
-            revision: 0, expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
-        }).unwrap();
-        let request = store.accept_request(&incoming).unwrap();
-        store.finish_request_handoff(&request.id, None).unwrap();
-        let mut item = proposal("开 PR", "开个 PR");
-        item.completion_policy = TicketCompletionPolicy::VerifiedPullRequest;
-        let plan = store.submit_request_plan(&request.id, &incoming.text, &[item]).unwrap();
-        store.set_outcome_grant(approved.revision, &nia_proto::bot::OutcomeGrant {
-            mode: nia_proto::bot::OutcomeAutomation::Observe, ..approved.clone()
-        }).unwrap();
-        assert!(store.materialize_request_item(&request.id, &plan[0].item_id, &incoming.text).is_err());
-        assert!(store.tickets(&approved.bot_id, None).unwrap().is_empty());
     }
 
     #[test]

@@ -122,6 +122,7 @@ bots.call = function(method: string, params: any?): any
 	if method == "GetBot" and params and params.botId == "bot_01" then
 		return {
 			after = function(_self: any, ok: (any) -> (), _err: any)
+				local saved_policy = saved_runtime:get().policy or {}
 				ok({
 					id = "bot_01",
 					heartbeatChatId = "heartbeat-chat",
@@ -139,6 +140,7 @@ bots.call = function(method: string, params: any?): any
 						access = "full-access",
 						sandbox = "workspace-write",
 						contextRotatePercent = 75,
+						autoMergePr = saved_policy.autoMergePr == true,
 						reportPolicy = {
 							silentProgress = true,
 							wakeOnDone = true,

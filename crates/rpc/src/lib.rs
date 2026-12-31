@@ -235,12 +235,6 @@ pub mod methods {
     /// states and are refused). A live worker is interrupted; `todo` is
     /// queued for dispatch again. Caller must not be an Agent.
     pub const SET_TICKET_STATUS: &str = "SetTicketStatus";
-    /// `{botId, spaceId}` → current bounded automation grant (never an authority by itself).
-    pub const GET_OUTCOME_GRANT: &str = "GetOutcomeGrant";
-    /// Owner-only. `{botId, spaceId, expectedRevision, mode, repository,
-    /// baseBranch, expiresAt}`. Observe withdraws every write capability;
-    /// writes need an exact repository, bound worktree project and future expiry.
-    pub const SET_OUTCOME_GRANT: &str = "SetOutcomeGrant";
     /// `{ticketId, goalRevision, controlRevision, command}`. A person may pause,
     /// resume, cancel, reopen or amend a goal; revision conflicts refuse.
     pub const CONTROL_OUTCOME: &str = "ControlOutcome";

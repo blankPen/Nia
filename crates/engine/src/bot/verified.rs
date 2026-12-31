@@ -1,5 +1,6 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
+use nia_bot::{MergeReviewClaim, MergeReviewRecord};
 use nia_proto::bot::{ControlStage, NeedKind, NeedSource, Ticket, TicketCompletionPolicy, TicketEvent, TicketStatus};
 use tokio::sync::Semaphore;
 
@@ -11,6 +12,7 @@ use crate::EngineError;
 use super::{BotDeps, binder, follow_up, lease};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(15);
+const MERGE_REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) fn enabled(ticket: &Ticket) -> bool {
     ticket.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
@@ -443,8 +445,7 @@ async fn apply_reading(
         EvidenceSource, FollowUpAction, FollowUpDecision, Freshness, Observation,
     };
     let store = deps.bot.store();
-    let repository = repository_from_ticket(ticket);
-    let grant = store.outcome_grant(&ticket.bot_id, &ticket.project.space_id)?;
+    let auto_merge = store.bot(&ticket.bot_id)?.is_some_and(|bot| bot.policy.auto_merge_pr);
     let prior = store.outcome_attempt_count(&ticket.id, ticket.goal_revision)?;
     let now = chrono::Utc::now();
     let observation = Observation {
@@ -458,9 +459,7 @@ async fn apply_reading(
         delivery: Some(reading.observation.clone()),
         ci: reading.ci.unwrap_or(CiClassification::Unknown),
     };
-    match follow_up::decide(ticket, &observation, prior, grant.as_ref(), repository.as_deref(), now) {
-        FollowUpDecision::Propose(FollowUpAction::RepairChecks) =>
-            apply_check_repair(deps, ticket, &reading).await,
+    match follow_up::decide(ticket, &observation, prior, auto_merge) {
         FollowUpDecision::Propose(FollowUpAction::RepairConflicts) =>
             apply(deps, ticket, reading.observation, true).await,
         FollowUpDecision::NeedDecision(note) => {
@@ -477,67 +476,166 @@ async fn apply_reading(
             DeliveryObservation::Waiting(note) => wait(deps, ticket, note, false),
             _ => Ok(()),
         },
-        FollowUpDecision::Complete { head, base } =>
-            apply(deps, ticket, DeliveryObservation::Ready { head, base }, false).await,
+        FollowUpDecision::Complete { head, base } => {
+            if auto_merge {
+                merge_delivery(deps, ticket, &reading, &head, &base).await
+            } else {
+                apply(deps, ticket, DeliveryObservation::Ready { head, base }, false).await
+            }
+        }
         FollowUpDecision::Wait => Ok(()),
     }
 }
 
-fn repository_from_ticket(ticket: &Ticket) -> Option<String> {
-    ticket
-        .result
-        .as_ref()?
-        .pull_request
-        .as_deref()?
-        .strip_prefix("https://github.com/")
-        .map(|rest| rest.split('/').take(2).collect::<Vec<_>>().join("/"))
-        .filter(|repository| repository.contains('/'))
-}
-
-async fn apply_check_repair(
+/// The Bot allows auto-merging PRs: before calling `gh pr merge --merge`,
+/// have the Bot's pinned model judge the PR for risk. A risky PR, an
+/// unavailable model or an unreadable answer all report to the user and
+/// leave the PR unmerged. The verdict is persisted per (ticket, head, base)
+/// so repeated probes neither re-ask the model nor merge without review.
+async fn merge_delivery(
     deps: &BotDeps,
     ticket: &Ticket,
     reading: &DeliveryReading,
+    head: &str,
+    base: &str,
 ) -> Result<(), EngineError> {
-    if !eligible(deps, ticket) || super::scheduler::foreground_busy(deps, 2) {
-        return Ok(());
-    }
     let store = deps.bot.store();
-    let (Some(head), Some(base)) = (reading.head.as_deref(), reading.base.as_deref()) else {
+    let bot = store.bot(&ticket.bot_id)?;
+    if !bot.as_ref().is_some_and(|bot| bot.policy.auto_merge_pr) {
+        return apply(deps, ticket, DeliveryObservation::Ready { head: head.to_owned(), base: base.to_owned() }, false).await;
+    }
+    if reading.head.as_deref() != Some(head) || reading.base.as_deref() != Some(base) {
+        return Ok(());
+    }
+    if !eligible(deps, ticket) || super::scheduler::foreground_busy(deps, 1) {
+        return Ok(());
+    }
+    let Some(url) = ticket.result.as_ref().and_then(|result| result.pull_request.clone()) else {
         return Ok(());
     };
-    let Some(chat_id) = ticket.worker_chat_id.as_ref() else { return Ok(()); };
-    if deps.sessions.session_status(chat_id).is_some_and(|session| {
-        session.status == nia_proto::SessionStatus::Errored
-    }) {
-        return wait(deps, ticket, "原 worker 未正常结束，需要重试或取消；未发出 CI 修复", true);
-    }
     let Some(worktree) = ticket.worktree.as_ref() else { return Ok(()); };
-    let Some(url) = ticket.result.as_ref().and_then(|result| result.pull_request.as_ref())
-        else { return Ok(()); };
-    let observed = tokio::time::Instant::now();
-    if !super::outcome_action::checkout_allows_automatic_edit(deps, ticket, head).await? {
+    let Some(bot) = bot.filter(|bot| !bot.paused) else { return Ok(()); };
+    let Some(model) = super::native::pinned_model_for_bot(&bot, &deps.bot) else {
+        return wait(deps, ticket, "已允许自动合并 PR，但当前没有可用的模型进行合并前风险判断，未自动合并。", true);
+    };
+    let Ok(slot) = deps.bot.triage_slot.try_acquire() else { return Ok(()); };
+    let record = match store.claim_merge_review(ticket, head, base, model.name())? {
+        MergeReviewClaim::Started => {
+            let material = deps.change_requests.delivery_review_material(Path::new(&worktree.path), &url).await;
+            let verdict = match material {
+                Ok(material) if material.head == head => {
+                    tokio::time::timeout(
+                        MERGE_REVIEW_TIMEOUT,
+                        super::merge_risk::assess(model.as_ref(), &material),
+                    ).await.ok().flatten()
+                }
+                _ => None,
+            };
+            let (verdict, concerns) = match verdict {
+                Some(super::merge_risk::RiskVerdict::Safe) => ("safe", String::new()),
+                Some(super::merge_risk::RiskVerdict::Risky { concerns }) => ("risky", concerns.join("；")),
+                None => (
+                    "risky",
+                    "无法完成合并前风险判断（模型未返回有效结论或无法读取 PR 内容），未自动合并。".to_string(),
+                ),
+            };
+            if !store.finish_merge_review(ticket, head, base, verdict, &concerns)? {
+                return Ok(());
+            }
+            MergeReviewRecord {
+                verdict: Some(verdict.to_string()),
+                concerns,
+                merge_state: None,
+                merge_note: String::new(),
+            }
+        }
+        MergeReviewClaim::Existing(record) => record,
+        MergeReviewClaim::InFlight | MergeReviewClaim::Stale => return Ok(()),
+    };
+    drop(slot);
+    act_on_review(deps, ticket, &url, &worktree.path, head, base, record).await
+}
+
+/// Carry out a stored merge risk review: report risky findings, merge once
+/// when the verdict is safe, and never retry a failed merge automatically.
+async fn act_on_review(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    url: &str,
+    worktree_path: &str,
+    head: &str,
+    base: &str,
+    record: MergeReviewRecord,
+) -> Result<(), EngineError> {
+    let store = deps.bot.store();
+    if !eligible(deps, ticket) {
         return Ok(());
     }
-    let action = match store.claim_check_continuation(
-        ticket, head, base, deps.bot.owner(), lease::LEASE,
-    ) {
-        Ok(action) => action,
-        Err(nia_bot::store::StoreError::DispatchAtCapacity) => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    let Some(action) = action else {
-        return wait(deps, ticket, "CI 仍失败，自动修复预算已用完或当前不允许", true);
-    };
-    let prompt = format!(
-        "当前 PR {url} 的提交 {head}（目标 `{target}` 的 base={base}）已有用户授权的 CI 失败修复。\
-         继续使用当前工作树和分支 `{branch}`。先确认远端仍指向该提交且本地没有未归属改动，\
-         只修复导致项目既有检查失败的代码或测试，然后运行同一个既有检查并普通 push 到本分支。\
-         不得修改 CI 工作流来掩盖结果、跳过或禁用测试、伪造绿色、强推、合并 PR、开新 PR 或扩大需求；\
-         语义不清或权限不足就停下说明。最后记录 PR 地址和验证结果。",
-        branch = worktree.branch, target = ticket.project.base_branch,
-    );
-    super::outcome_action::deliver(deps, ticket, chat_id, action, observed, &prompt).await
+    if record.verdict.as_deref() != Some("safe") {
+        let concerns = if record.concerns.trim().is_empty() {
+            "模型认为该 PR 存在风险"
+        } else {
+            record.concerns.trim()
+        };
+        let note = format!("自动合并前的风险判断认为有风险，未自动合并：{concerns}");
+        return wait(deps, ticket, &note, true);
+    }
+    if record.merge_state.as_deref() == Some("merged") {
+        return complete_merged(deps, ticket, head, base);
+    }
+    if record.merge_state.as_deref() == Some("failed") {
+        let note = format!(
+            "自动合并 PR 失败：{}。未自动合并，请检查分支保护、权限或冲突后手动处理。",
+            record.merge_note.trim()
+        );
+        return wait(deps, ticket, &note, true);
+    }
+    // The switch may have been turned off while the risk review ran.
+    let enabled = store.bot(&ticket.bot_id)?
+        .is_some_and(|bot| bot.policy.auto_merge_pr && !bot.paused);
+    if !enabled {
+        return apply(deps, ticket, DeliveryObservation::Ready { head: head.to_owned(), base: base.to_owned() }, false).await;
+    }
+    if !store.ticket(&ticket.id)?.as_ref().is_some_and(|current| eligible(deps, current)) {
+        return Ok(());
+    }
+    match deps.change_requests.merge_delivery(Path::new(worktree_path), url, head).await {
+        Ok(()) => {
+            store.record_merge_result(&ticket.id, ticket.result_revision, head, base, true, "")?;
+            complete_merged(deps, ticket, head, base)
+        }
+        Err(error) => {
+            let note = merge_error_note(error);
+            store.record_merge_result(&ticket.id, ticket.result_revision, head, base, false, &note)?;
+            let message = format!("自动合并 PR 失败：{note}。未自动合并，请检查分支保护、权限或冲突后手动处理。");
+            wait(deps, ticket, &message, true)
+        }
+    }
+}
+
+fn merge_error_note(error: ChangeRequestError) -> &'static str {
+    match error {
+        ChangeRequestError::Authentication | ChangeRequestError::CliUnavailable =>
+            "gh 未登录或没有合并权限",
+        ChangeRequestError::RateLimited => "GitHub API 限流",
+        ChangeRequestError::Timeout => "请求超时",
+        ChangeRequestError::Decode => "GitHub 返回无法解析的结果",
+        _ => "gh pr merge 执行失败（可能是分支保护、权限或新的冲突）",
+    }
+}
+
+fn complete_merged(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    head: &str,
+    base: &str,
+) -> Result<(), EngineError> {
+    let Some(mut result) = ticket.result.clone() else { return Ok(()); };
+    result.ci_passed = true;
+    result.merged = true;
+    deps.bot.store().complete_verified_merged_pull_request(ticket, &result, (head, base))?;
+    deps.bot.notify();
+    Ok(())
 }
 
 async fn apply(
@@ -586,10 +684,11 @@ async fn apply(
                 Err(error) => return Err(error.into()),
             };
             let Some(action) = action else {
-                return wait(deps, ticket, "PR 仍有冲突；已达到自动修复上限，或当前条件不允许续作", true);
+                return wait(deps, ticket, "PR 仍有冲突；已达到自动修复上限，或自动合并已被关闭", true);
             };
             let prompt = format!(
-                "只处理现有 PR {url} 的普通合并冲突。继续使用当前工作树和分支 `{branch}`。\
+                "用户已允许自动合并 PR，这个 PR 目前在自动合并前出现了普通合并冲突。\
+                 只处理现有 PR {url} 的合并冲突。继续使用当前工作树和分支 `{branch}`。\
                  预期 PR head={head}，目标 `{target}` 的 base={base}。动手前确认远端版本仍一致、\
                  本地没有未归属改动；否则停下说明原因。解决后运行项目检查，普通 push 到同一分支。\
                  不得强推、合并 PR、开新 PR、修改目标分支或扩大需求范围。语义有歧义就停下说明，\
@@ -599,7 +698,7 @@ async fn apply(
             super::outcome_action::deliver(deps, ticket, chat_id, action, observed, &prompt).await?;
         }
         DeliveryObservation::Conflict { .. } => {
-            wait(deps, ticket, "PR 有冲突；该项目未授权自动续作和推送", true)?;
+            wait(deps, ticket, "PR 有冲突；未允许自动合并 PR，未自动续作", true)?;
         }
         DeliveryObservation::Waiting(note) => wait(deps, ticket, note, false)?,
         DeliveryObservation::Blocked(note) => wait(deps, ticket, note, true)?,
@@ -622,7 +721,7 @@ pub(super) async fn flush_notices(deps: &BotDeps) {
 mod tests {
     use super::*;
     use crate::{EngineCore, HarnessId};
-    use nia_proto::bot::{OutcomeAutomation, OutcomeGrant, TicketStatus};
+    use nia_proto::bot::TicketStatus;
     use nia_proto::{AgentEvent, DoneStatus};
     use serde_json::{Value, json};
 
@@ -743,13 +842,15 @@ mod tests {
             channels: Arc::new(super::super::channel_host::from_env()),
             change_requests: core.change_requests.clone(),
         };
-        let bot = super::super::host::create_bot(&deps, super::super::host::NewBot {
+        let mut bot = super::super::host::create_bot(&deps, super::super::host::NewBot {
             name: "Verified Delivery".into(), soul: String::new(), harness: HarnessId::Mock,
             model: None, policy: Default::default(),
             projects: vec![serde_json::from_value(json!({
                 "spaceId": "repo", "alias": "repo", "baseBranch": "main", "checkout": "worktree",
             })).unwrap()],
         }).unwrap();
+        bot.policy.auto_merge_pr = true;
+        deps.bot.store().upsert_bot(&bot).unwrap();
         let home = bot.home_chat_id.as_deref().unwrap();
         let rpc = nia_rpc::memory_client(core.rpc_service());
         let ticket_reply = rpc.call("CreateTicket", json!({
@@ -761,11 +862,6 @@ mod tests {
             "completionPolicy": "verified-pull-request",
         })).await.unwrap();
         let ticket: Ticket = serde_json::from_value(ticket_reply).unwrap();
-        deps.bot.store().set_outcome_grant(0, &OutcomeGrant {
-            bot_id: bot.id.clone(), space_id: "repo".into(), repository: "acme/nia".into(),
-            base_branch: "main".into(), mode: OutcomeAutomation::RepairConflicts,
-            revision: 0, expires_at: Some(chrono::Utc::now() + chrono::Duration::hours(1)),
-        }).unwrap();
         let first = settled(&deps, &ticket.id, 1).await;
         let home_seq = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
@@ -909,5 +1005,146 @@ mod tests {
         assert_eq!(resolved["paused"], true);
         assert_eq!(resolved["controlRevision"], current.control_revision + 1);
         restarted.shutdown().await;
+    }
+
+    struct FakeMergeLookup {
+        calls: std::sync::Mutex<Vec<(String, String, String)>>,
+        result: Result<(), ChangeRequestError>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::source_control::CheckoutChangeRequestLookup for FakeMergeLookup {
+        async fn inspect_checkout(
+            &self,
+            _cwd: &Path,
+        ) -> Result<crate::source_control::CheckoutSourceContext, ChangeRequestError> {
+            Err(ChangeRequestError::UnsupportedRepository)
+        }
+
+        async fn resolve_github_source(
+            &self,
+            _source: &crate::source_control::CheckoutSourceContext,
+        ) -> Result<Option<nia_proto::ChangeRequestSummary>, ChangeRequestError> {
+            Ok(None)
+        }
+
+        async fn merge_bound_delivery(
+            &self,
+            cwd: &Path,
+            url: &str,
+            head: &str,
+        ) -> Result<(), ChangeRequestError> {
+            self.calls.lock().unwrap().push((
+                cwd.to_string_lossy().into_owned(),
+                url.to_owned(),
+                head.to_owned(),
+            ));
+            self.result
+        }
+    }
+
+    #[tokio::test]
+    async fn risky_review_reports_without_merging_and_safe_review_merges_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-b", "main"][..],
+            &["-c", "user.name=Bot Test", "-c", "user.email=test@acme.invalid",
+                "commit", "--allow-empty", "-m", "fixture"][..],
+        ] {
+            let output = std::process::Command::new("git").current_dir(&repo).args(args).output().unwrap();
+            assert!(output.status.success(), "{:?}", output);
+        }
+        let runtime = dir.path().join("engine");
+        let core = EngineCore::assemble(
+            &runtime, Arc::new(crate::default_registry()), HarnessId::Mock, None,
+        ).unwrap();
+        core.bot_supervisor.shutdown().await;
+        core.registry.register(Arc::new(nia_harness::mock::MockHarness {
+            script: vec![
+                AgentEvent::TextDelta { text: "PR: https://github.com/acme/nia/pull/8".into() },
+                AgentEvent::Done { status: DoneStatus::Completed, result: None, error: None, session_id: None },
+            ],
+        }));
+        core.repos.set_worktree_settings(nia_proto::WorktreeSettings {
+            use_custom_directory: true,
+            custom_directory: Some(dir.path().join("worktrees").to_string_lossy().into_owned()),
+        }).await.unwrap();
+        core.workspace.create_space("repo", &core.device_id, repo.to_str().unwrap(), None, true).unwrap();
+        let fake = Arc::new(FakeMergeLookup {
+            calls: std::sync::Mutex::new(Vec::new()),
+            result: Ok(()),
+        });
+        let deps = BotDeps {
+            bot: core.bot.clone(), workspace: core.workspace.clone(), repos: core.repos.clone(),
+            doc_host: core.doc_host.clone(), sessions: core.sessions.clone(),
+            channels: Arc::new(super::super::channel_host::from_env()),
+            change_requests: crate::change_requests::CheckoutChangeRequests::new(
+                core.repos.clone(), &core.device_id, fake.clone(),
+            ),
+        };
+        let mut bot = super::super::host::create_bot(&deps, super::super::host::NewBot {
+            name: "Auto Merge".into(), soul: String::new(), harness: HarnessId::Mock,
+            model: None, policy: Default::default(),
+            projects: vec![serde_json::from_value(json!({
+                "spaceId": "repo", "alias": "repo", "baseBranch": "main", "checkout": "worktree",
+            })).unwrap()],
+        }).unwrap();
+        bot.policy.auto_merge_pr = true;
+        deps.bot.store().upsert_bot(&bot).unwrap();
+        let rpc = nia_rpc::memory_client(core.rpc_service());
+        let ticket_reply = rpc.call("CreateTicket", json!({
+            "botId": bot.id,
+            "spaceId": "repo",
+            "title": "修复并自动合并 PR",
+            "request": "修复并交付 CI 通过的 PR",
+            "doneMeans": "开 PR 且当前提交 CI 通过",
+            "completionPolicy": "verified-pull-request",
+        })).await.unwrap();
+        let ticket: Ticket = serde_json::from_value(ticket_reply).unwrap();
+        let ticket = settled(&deps, &ticket.id, 1).await;
+        let url = ticket.result.as_ref().unwrap().pull_request.clone().unwrap();
+        let path = ticket.worktree.as_ref().unwrap().path.clone();
+        let head = deps.repos.git(&["rev-parse", "HEAD"], Some(Path::new(&path))).await.unwrap().trim().to_owned();
+        let base = "b".repeat(40);
+        let store = deps.bot.store();
+
+        let risky = MergeReviewRecord {
+            verdict: Some("risky".into()),
+            concerns: "修改了发布脚本且没有回滚方案".into(),
+            merge_state: None,
+            merge_note: String::new(),
+        };
+        act_on_review(&deps, &ticket, &url, &path, &head, &base, risky).await.unwrap();
+        assert!(fake.calls.lock().unwrap().is_empty());
+        let waiting = store.ticket(&ticket.id).unwrap().unwrap();
+        assert_eq!(waiting.status, TicketStatus::Waiting);
+        assert!(waiting.result.as_ref().is_some_and(|result| !result.merged));
+        assert!(waiting.need.as_ref().unwrap().note.contains("修改了发布脚本且没有回滚方案"));
+
+        assert!(matches!(
+            store.claim_merge_review(&ticket, &head, &base, "model").unwrap(),
+            MergeReviewClaim::Started
+        ));
+        assert!(store.finish_merge_review(&ticket, &head, &base, "safe", "").unwrap());
+        let MergeReviewClaim::Existing(safe) =
+            store.claim_merge_review(&ticket, &head, &base, "model").unwrap()
+        else {
+            panic!("expected the stored safe review");
+        };
+        assert_eq!(safe.verdict.as_deref(), Some("safe"));
+        act_on_review(&deps, &ticket, &url, &path, &head, &base, safe).await.unwrap();
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(calls, vec![(path.clone(), url.clone(), head.clone())]);
+        let done = store.ticket(&ticket.id).unwrap().unwrap();
+        assert_eq!(done.status, TicketStatus::Done);
+        assert!(done.result.as_ref().unwrap().merged);
+        let view = binder::ticket_view(&deps, &done).outcome.unwrap();
+        assert_eq!(view.kind, "verified");
+        assert_eq!(view.label, "已核验并合并");
+
+        assert_eq!(fake.calls.lock().unwrap().len(), 1);
+        core.shutdown().await;
     }
 }
