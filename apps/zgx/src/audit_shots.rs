@@ -252,17 +252,27 @@ fn audit_shots() {
     let dark = std::env::var_os("AUDIT_LIGHT").is_none();
     let shots = std::env::var("AUDIT_SHOTS").expect("AUDIT_SHOTS: the shots, comma-separated");
     let mut failed = Vec::new();
-    // (Shots apart at commas outside quotes: a target may hold one.)
+    // (Shots apart at commas outside quotes and JSON: a target may hold a
+    // comma, and so may a state's value.)
     let mut specs: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
+    let mut depth = 0usize;
     for c in shots.chars() {
         match c {
             '"' => {
                 quoted = !quoted;
                 current.push(c);
             }
-            ',' if !quoted => specs.push(std::mem::take(&mut current)),
+            '{' | '[' if !quoted => {
+                depth += 1;
+                current.push(c);
+            }
+            '}' | ']' if !quoted => {
+                depth = depth.saturating_sub(1);
+                current.push(c);
+            }
+            ',' if !quoted && depth == 0 => specs.push(std::mem::take(&mut current)),
             _ => current.push(c),
         }
     }
