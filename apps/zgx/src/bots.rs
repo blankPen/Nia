@@ -37,6 +37,7 @@ use crate::plugins::{json_value, value_json};
 /// The engine's methods the Bots screens may call. Everything the ledger
 /// holds goes through here; nothing else of the engine's does.
 const BOT_METHODS: &[&str] = &[
+    "ListBranches",
     "ListBots",
     "GetBot",
     "ListBotProjects",
