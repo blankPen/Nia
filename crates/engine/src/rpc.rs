@@ -3043,6 +3043,28 @@ where
 
 /// Whether a watch asked for changes only (`{"changes": true}`): opt-in,
 /// so older viewports keep the whole list on every change.
+/// The `schedule` object of a scheduled task create/update.
+fn scheduled_schedule(
+    params: &serde_json::Value,
+) -> Result<nia_proto::bot::ScheduleSpec, RpcError> {
+    let value = params
+        .get("schedule")
+        .cloned()
+        .ok_or_else(|| RpcError::BadParams("missing schedule".into()))?;
+    serde_json::from_value(value)
+        .map_err(|error| RpcError::BadParams(format!("schedule: {error}")))
+}
+
+/// The destination a scheduled task runs in; absent means a new thread.
+fn scheduled_thread_mode(params: &serde_json::Value) -> nia_proto::bot::ScheduledThreadMode {
+    use nia_proto::bot::ScheduledThreadMode;
+    match params.get("threadMode").and_then(serde_json::Value::as_str) {
+        Some("continue") => ScheduledThreadMode::Continue,
+        Some("fresh_session") => ScheduledThreadMode::FreshSession,
+        _ => ScheduledThreadMode::NewThread,
+    }
+}
+
 /// A required string parameter of a Bot RPC.
 fn bot_str(params: &serde_json::Value, key: &str) -> Result<String, RpcError> {
     params
@@ -5393,6 +5415,179 @@ impl RpcService for EngineRpc {
                     .await
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&serde_json::json!(task))
+            }
+            methods::WATCH_SCHEDULED_TASKS if wants_changes(&params) => Ok(RpcReply::Stream(
+                keyed_changes_stream(self.bot_host()?.watch_scheduled_tasks(), "id"),
+            )),
+            methods::WATCH_SCHEDULED_TASKS => Ok(RpcReply::Stream(watch_stream(
+                self.bot_host()?.watch_scheduled_tasks(),
+            ))),
+            methods::LIST_SCHEDULED_TASKS => {
+                let mut tasks = self
+                    .bot_host()?
+                    .store()
+                    .scheduled_tasks()
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                for task in &mut tasks {
+                    crate::bot::scheduled_webhook::decorate_task(task);
+                }
+                RpcReply::value(&serde_json::json!(tasks))
+            }
+            methods::GET_SCHEDULED_TASK => {
+                let task_id = bot_str(&params, "taskId")?;
+                let mut task = self
+                    .bot_host()?
+                    .store()
+                    .scheduled_task(&task_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| {
+                        RpcError::Failed(format!("no such scheduled task: {task_id}"))
+                    })?;
+                crate::bot::scheduled_webhook::decorate_task(&mut task);
+                RpcReply::value(&serde_json::json!(task))
+            }
+            methods::CREATE_SCHEDULED_TASK => {
+                let deps = self.bot_deps()?;
+                let text = |key: &str| {
+                    params
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned()
+                };
+                let opt = |key: &str| {
+                    params
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                };
+                let schedule = scheduled_schedule(&params)?;
+                let enabled = params
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let thread_mode = scheduled_thread_mode(&params);
+                let workspace: nia_proto::bot::ScheduledWorkspace =
+                    bot_section(&params, "workspace")?.unwrap_or_default();
+                let model: Option<nia_proto::bot::ScheduledModelSelection> =
+                    bot_section(&params, "model")?;
+                let task = crate::bot::scheduled::create_task(
+                    &deps,
+                    &nia_bot::NewScheduledTask {
+                        name: text("name"),
+                        prompt: text("prompt"),
+                        project_space_id: opt("projectSpaceId"),
+                        project_name: opt("projectName"),
+                        project_path: opt("projectPath"),
+                        device_id: opt("deviceId"),
+                        device_name: opt("deviceName"),
+                        thread_mode,
+                        workspace,
+                        model,
+                        schedule,
+                        webhook_secret: opt("webhookSecret"),
+                        enabled,
+                    },
+                )
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(task))
+            }
+            methods::UPDATE_SCHEDULED_TASK => {
+                let deps = self.bot_deps()?;
+                let task_id = bot_str(&params, "taskId")?;
+                let text = |key: &str| {
+                    params
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned()
+                };
+                let opt = |key: &str| {
+                    params
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                };
+                let schedule = scheduled_schedule(&params)?;
+                let thread_mode = scheduled_thread_mode(&params);
+                let workspace: nia_proto::bot::ScheduledWorkspace =
+                    bot_section(&params, "workspace")?.unwrap_or_default();
+                let model: Option<nia_proto::bot::ScheduledModelSelection> =
+                    bot_section(&params, "model")?;
+                let task = crate::bot::scheduled::update_task(
+                    &deps,
+                    &task_id,
+                    &nia_bot::ScheduledTaskPatch {
+                        name: text("name"),
+                        prompt: text("prompt"),
+                        project_space_id: opt("projectSpaceId"),
+                        project_name: opt("projectName"),
+                        project_path: opt("projectPath"),
+                        device_id: opt("deviceId"),
+                        device_name: opt("deviceName"),
+                        thread_mode,
+                        workspace,
+                        model,
+                        schedule,
+                        webhook_secret: opt("webhookSecret"),
+                    },
+                )
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(task))
+            }
+            methods::DELETE_SCHEDULED_TASK => {
+                let deps = self.bot_deps()?;
+                let task_id = bot_str(&params, "taskId")?;
+                let deleted = crate::bot::scheduled::delete_task(&deps, &task_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
+            }
+            methods::SET_SCHEDULED_TASK_ENABLED => {
+                let deps = self.bot_deps()?;
+                let task_id = bot_str(&params, "taskId")?;
+                let enabled = params
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .ok_or_else(|| RpcError::BadParams("missing enabled".into()))?;
+                let task = crate::bot::scheduled::set_enabled(&deps, &task_id, enabled)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(task))
+            }
+            methods::RUN_SCHEDULED_TASK => {
+                let deps = self.bot_deps()?;
+                let task_id = bot_str(&params, "taskId")?;
+                let run = crate::bot::scheduled::run_now(&deps, &task_id)
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(run))
+            }
+            methods::LIST_SCHEDULED_TASK_RUNS => {
+                let deps = self.bot_deps()?;
+                let task_id = params
+                    .get("taskId")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| !value.is_empty());
+                let limit = params
+                    .get("limit")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(50) as u32;
+                let runs = crate::bot::scheduled::runs(&deps, task_id, limit)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(runs))
+            }
+            methods::CANCEL_SCHEDULED_TASK_RUN => {
+                let deps = self.bot_deps()?;
+                let run_id = bot_str(&params, "runId")?;
+                let run = crate::bot::scheduled::cancel_run(&deps, &run_id)
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!(run))
             }
             methods::GET_TICKET => {
                 let ticket_id = bot_str(&params, "ticketId")?;

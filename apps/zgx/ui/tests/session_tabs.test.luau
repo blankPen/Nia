@@ -151,7 +151,28 @@ test("with no project chosen, a new chat's panel still has what needs no folder"
 	expect(app:error()).to_be_nil()
 end)
 
-test("an open panel stands beside settings, and its toggle closes it there", function()
+-- How wide the panel's column stands now (0 when it is shut or out of the tree).
+local function panel_width(app: any): number
+	for line in app:tree("#shell"):gmatch("[^\n]+") do
+		if line:find(" #shell-files", 1, true) then
+			return tonumber(line:match(" %-?%d+,%-?%d+ (%d+)x%d+")) or 0
+		end
+	end
+	return 0
+end
+
+local function eventually(app: any, ok: () -> boolean, ms: number?): boolean
+	local tries = math.ceil((ms or 15000) / 50)
+	for _ = 1, tries do
+		if ok() then
+			return true
+		end
+		app:wait('"never shown, only waited past"', { timeout_ms = 50 })
+	end
+	return ok()
+end
+
+test("the panel steps aside in settings and comes back as it was on leaving", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1400, 1000)
 	app:frames(30)
@@ -159,23 +180,30 @@ test("an open panel stands beside settings, and its toggle closes it there", fun
 	app:click('#titlebar >> role:button "Panel"')
 	app:frames(60)
 	local panel = box(app, "#shell-files")
+	expect(panel.w > 300).to_be(true)
+	-- Into settings: the panel steps aside (its column shut), its toggle with it.
 	app:command("shell.settings")
 	app:frames(60)
-	expect(box(app, "#shell-files").w).to_be(panel.w)
+	expect(app:has("#shell-settings")).to_be(true)
+	expect(panel_width(app)).to_be(0)
+	expect(app:has('#titlebar >> role:button "Panel"')).to_be(false)
+	-- Settings has the whole row the panel stood beside.
 	local settings = box(app, "#settings")
-	expect(settings.x + settings.w <= panel.x).to_be(true)
-	-- Expanded, it has what's past the list, not under it.
-	app:click("#panel-expand")
-	app:frames(60)
-	local nav, wide = box(app, "#settings-nav"), box(app, "#shell-files")
-	expect(wide.w > panel.w).to_be(true)
-	expect(nav.w > 200).to_be(true)
-	expect(nav.x + nav.w <= wide.x).to_be(true)
-	app:click("#panel-expand")
-	app:frames(60)
+	expect(settings.x + settings.w > panel.x).to_be(true)
+	-- Its toggle does nothing there: the panel stays shut, its open flag kept.
 	app:command("shell.toggle_files")
-	app:frames(60)
-	expect(box(app, "#settings").w > settings.w).to_be(true)
+	app:frames(30)
+	expect(panel_width(app)).to_be(0)
+	expect(((app:state("shell_panel_open") :: any) or {})["a1"]).to_be(true)
+	-- Out of settings: the chat is as it was, its panel back at its width.
+	app:key("Escape")
+	app:frames(30)
+	expect(app:has("#shell-settings")).to_be(false)
+	expect(app:has('#titlebar >> role:button "Panel"')).to_be(true)
+	expect(eventually(app, function(): boolean
+		app:frames(5)
+		return math.abs(panel_width(app) - panel.w) < 1
+	end)).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 

@@ -4889,6 +4889,27 @@ impl DocHost {
         )
     }
 
+    /// Queue a scheduled task run's instruction in the run's own chat. It
+    /// carries its own message id prefix (`bot-scheduled-`), so it is never
+    /// mistaken for a user message and has no dispatch authority.
+    pub(crate) fn queue_scheduled_task(
+        &self,
+        chat_id: &str,
+        text: &str,
+    ) -> Result<String, EngineError> {
+        let sender = self.trusted_message_sender(chat_id)?;
+        self.queue_row_as(
+            chat_id,
+            text,
+            Vec::new(),
+            true,
+            Vec::new(),
+            None,
+            crate::bot::frontdesk::scheduled_id(),
+            sender,
+        )
+    }
+
     /// Hand off a durable Feishu request under the queue drain lock. A
     /// crash after the doc write but before the ledger update is recoverable
     /// by looking for the same row or transcript id, never by reminting it.

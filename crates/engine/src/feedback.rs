@@ -1,20 +1,23 @@
-//! Automatic error feedback through a dedicated Nia session.
+//! Automatic error feedback through a dedicated background agent run.
 //!
-//! When the "反馈错误日志" switch is on, reportable activity errors (for
-//! example an upstream HTTP 520) are first written to
-//! `{data}/logs/feedback-pending.jsonl` as a scrubbed diagnostic report. The
-//! engine's feedback controller then creates an ordinary Nia session in a
-//! scratch folder with the built-in `feedback` skill installed and asks that
-//! session to submit the report. The skill uses the user's local `gh` CLI
-//! (`gh issue list` / `gh issue view` / `gh issue create`) to dedupe and open
-//! a GitHub Issue; Nia itself makes no HTTP request to GitHub and never
-//! reads or writes a GitHub token.
+//! When the "反馈错误日志" switch is on, App-level activity errors (for
+//! example an engine panic, a failed RPC, or an upstream HTTP 520) are first
+//! written to `{data}/logs/feedback-pending.jsonl` as a scrubbed diagnostic
+//! report. Errors raised inside a user's conversation (tool calls, agent
+//! turns, image generation) are conversation output, not App errors, and
+//! never become reports.
+//!
+//! The engine's feedback controller then runs the selected harness directly
+//! in a scratch folder with the built-in `feedback` skill installed. No chat
+//! row is created, so the run never shows up in the user's session list.
+//! The skill uses the user's local `gh` CLI (`gh issue list` / `gh issue
+//! view` / `gh issue create`) to dedupe and open a GitHub Issue; Nia itself
+//! makes no HTTP request to GitHub and never reads or writes a GitHub token.
 //!
 //! Reports are deduplicated per error signature, capped per process, and only
 //! allowlisted diagnostic metadata leaves the device. A report stays pending
-//! until a feedback session returns an Issue URL; a missing `gh`, a session
+//! until the background run returns an Issue URL; a missing `gh`, a run
 //! failure or timeout, or engine shutdown leave it pending for a later retry.
-//! Errors logged by a feedback session itself never create another report.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -22,18 +25,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use nia_harness::{RunControls, SteerMessage};
 use nia_proto::{
-    AccessMode, AgentEvent, ChatConfig, DoneStatus, HarnessId, RunRequest, SandboxLevel,
+    AccessMode, AgentEvent, DoneStatus, HarnessId, RunRequest, SandboxLevel, UserInputAnswer,
+    UserInputQuestion,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::activity::{self, ActivityEvent};
 use crate::registry::HarnessRegistry;
-use crate::sessions::{JournaledEvent, SessionsEngine};
-use crate::workspace_host::WorkspaceHost;
 
 const DEFAULT_REPO: &str = "blankPen/Nia";
 const SKILL_NAME: &str = "feedback";
@@ -44,7 +46,6 @@ const MAX_PENDING: usize = 50;
 const FRAGMENT_MAX: usize = 60;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const REPORT_FORMAT: u8 = 2;
-const MAX_FEEDBACK_CHATS: usize = 200;
 static PENDING_WRITE: Mutex<()> = Mutex::new(());
 
 /// The persisted switch.
@@ -54,7 +55,7 @@ pub struct FeedbackSettings {
     pub enabled: bool,
 }
 
-/// One scrubbed error report kept until a feedback session submits it.
+/// One scrubbed error report kept until the background agent submits it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingReport {
@@ -344,7 +345,7 @@ fn find_gh(
 // Built-in feedback skill
 // ---------------------------------------------------------------------------
 
-/// Write the embedded `feedback` skill into the feedback session's folder in
+/// Write the embedded `feedback` skill into the feedback run's scratch folder in
 /// both places harnesses look; returns the canonical `.agents` SKILL.md path.
 fn install_skill(cwd: &Path) -> Result<PathBuf, std::io::Error> {
     let canonical = cwd
@@ -390,14 +391,9 @@ fn read_feedback_chats(data_dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn write_feedback_chats(data_dir: &Path, chats: &[String]) {
-    if let Ok(body) = serde_json::to_vec(chats) {
-        let _ = crate::private_file::write_private_atomic(&chats_path(data_dir), &body);
-    }
-}
-
-/// Whether `chat` is one of the engine's feedback sessions. Errors raised by
-/// those sessions must never create another feedback session.
+/// Whether `chat` was one of the engine's old feedback sessions. New reports
+/// run the harness without a chat; this only keeps legacy feedback chats out
+/// of the feedback pipeline.
 pub fn is_feedback_chat(chat: Option<&str>) -> bool {
     let Some(chat) = chat.filter(|id| !id.trim().is_empty()) else {
         return false;
@@ -405,14 +401,6 @@ pub fn is_feedback_chat(chat: Option<&str>) -> bool {
     let Some(data_dir) = activity::data_dir() else {
         return false;
     };
-    if let Some(runtime) = runtimes()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(data_dir)
-        .and_then(Weak::upgrade)
-    {
-        return lock(&runtime.feedback_chats).iter().any(|id| id == chat);
-    }
     read_feedback_chats(data_dir).iter().any(|id| id == chat)
 }
 
@@ -428,55 +416,36 @@ fn notify_runtime(data_dir: &Path) {
 }
 
 /// The engine-owned error-feedback controller. It turns pending reports into
-/// ordinary Nia sessions that execute the `feedback` skill, serially, one
-/// report at a time.
+/// background harness runs that execute the `feedback` skill, serially, one
+/// report at a time. Runs are not chats and never appear in the session list.
 pub(crate) struct FeedbackRuntime {
     data_dir: PathBuf,
-    device_id: String,
     default_harness: HarnessId,
     registry: Arc<HarnessRegistry>,
-    sessions: SessionsEngine,
-    workspace: WorkspaceHost,
     notify: tokio::sync::Notify,
     cancel: CancellationToken,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    feedback_chats: Mutex<Vec<String>>,
     gh_locator: GhLocator,
 }
 
 impl FeedbackRuntime {
     pub(crate) fn start(
         data_dir: PathBuf,
-        device_id: String,
         default_harness: HarnessId,
         registry: Arc<HarnessRegistry>,
-        sessions: SessionsEngine,
-        workspace: WorkspaceHost,
         gh_locator: GhLocator,
     ) -> Arc<Self> {
-        let mut chats = read_feedback_chats(&data_dir);
-        for report in pending_reports(&data_dir) {
-            if let Some(chat_id) = report.chat_id
-                && !chats.contains(&chat_id)
-            {
-                chats.push(chat_id);
-            }
-        }
         if load_settings(&data_dir).enabled && !pending_reports(&data_dir).is_empty() {
             reset_pending(&data_dir);
         }
         let cancel = CancellationToken::new();
         let runtime = Arc::new(Self {
             data_dir,
-            device_id,
             default_harness,
             registry,
-            sessions,
-            workspace,
             notify: tokio::sync::Notify::new(),
             cancel: cancel.clone(),
             task: Mutex::new(None),
-            feedback_chats: Mutex::new(chats),
             gh_locator,
         });
         runtimes()
@@ -505,39 +474,12 @@ impl FeedbackRuntime {
         self.cancel.cancel();
     }
 
-    fn register_feedback_chat(&self, chat_id: &str) {
-        let mut chats = lock(&self.feedback_chats);
-        if chats.iter().any(|id| id == chat_id) {
-            return;
-        }
-        chats.push(chat_id.to_string());
-        if chats.len() > MAX_FEEDBACK_CHATS {
-            let excess = chats.len() - MAX_FEEDBACK_CHATS;
-            chats.drain(..excess);
-        }
-        write_feedback_chats(&self.data_dir, &chats);
-    }
-
     fn select_harness(&self) -> Option<HarnessId> {
         let enabled = self.registry.enabled_set();
         if enabled.contains(&self.default_harness) {
             return Some(self.default_harness);
         }
         enabled.into_iter().next()
-    }
-
-    fn feedback_report(&self, report: &PendingReport) -> activity::Event {
-        report_event(
-            report,
-            "info",
-            "feedback.session_started",
-            "已创建反馈会话，正在提交错误报告",
-        )
-        .data(json!({
-            "reportId": report.id,
-            "title": report.title,
-            "repo": report.repo,
-        }))
     }
 
     async fn process(&self, mut report: PendingReport) {
@@ -562,21 +504,26 @@ impl FeedbackRuntime {
         let Some(gh_path) = gh else {
             self.wait(
                 &report,
-                "本机未找到 gh CLI：请安装 gh 并运行 gh auth login 后重试创建反馈会话",
+                "本机未找到 gh CLI：请安装 gh 并运行 gh auth login 后重试提交反馈",
             );
             return;
         };
         let Some(harness_id) = self.select_harness() else {
             self.wait(
                 &report,
-                "当前没有可用的可用智能体：错误报告已保留，启用一个代理后可重试创建反馈会话",
+                "当前没有可用的智能体：错误报告已保留，启用一个智能体后可重试提交反馈",
             );
             return;
         };
+        let harness = match self.registry.resolve(harness_id) {
+            Ok(harness) => harness,
+            Err(error) => {
+                self.wait(&report, &format!("无法启动反馈智能体：{error}"));
+                return;
+            }
+        };
 
-        let chat_id = uuid::Uuid::new_v4().to_string();
         let scratch_name = format!("feedback-{}", report.id);
-        let cwd_relative = format!("{}/{}", nia_proto::projectless::SCRATCH_ROOT, scratch_name);
         let scratch_dir = self.data_dir.join("scratch").join(&scratch_name);
         let skill_path = match install_skill(&scratch_dir) {
             Ok(path) => path,
@@ -585,59 +532,15 @@ impl FeedbackRuntime {
                 return;
             }
         };
-        self.register_feedback_chat(&chat_id);
 
-        let config = ChatConfig {
-            harness: harness_id,
-            model: None,
-            reasoning: None,
-            model_options: Default::default(),
-            sandbox: SandboxLevel::DangerFullAccess,
-            access: AccessMode::FullAccess,
-            plan: false,
-        };
-        if let Err(error) = self.workspace.create_chat_hosted(
-            &chat_id,
-            None,
-            Some(&self.device_id),
-            None,
-            Some(config.clone()),
-            Some(cwd_relative.clone()),
-            None,
-            None,
-        ) {
-            self.wait(&report, &format!("无法创建反馈会话：{error}"));
-            return;
-        }
-        let title = format!(
-            "反馈错误日志 · {}",
-            activity::truncate_chars(report.title.trim(), 60)
-        );
-        let _ = self.workspace.rename_chat(&chat_id, &title);
-
-        mutate_pending(&self.data_dir, &report_id, |entry| {
-            entry.chat_id = Some(chat_id.clone());
-            entry.attempts = 1;
-            entry.last_attempt_at = Some(now);
-            entry.reason = None;
-        });
-        report.chat_id = Some(chat_id.clone());
-
-        let (replay, rx) = match self.sessions.subscribe(&chat_id, 0) {
-            Ok(subscription) => subscription,
-            Err(error) => {
-                self.fail(&report, &chat_id, &format!("无法监听反馈会话：{error}"));
-                return;
-            }
-        };
         let prompt = feedback_prompt(&report, &gh_path, &skill_path);
-        let request = RunRequest {
+        let mut request = RunRequest {
             prompt,
             harness: Some(harness_id),
             model: None,
             reasoning: None,
             model_options: Default::default(),
-            cwd: cwd_relative,
+            cwd: scratch_dir.to_string_lossy().into_owned(),
             sandbox: SandboxLevel::DangerFullAccess,
             auto_approve: true,
             access: AccessMode::FullAccess,
@@ -653,18 +556,46 @@ impl FeedbackRuntime {
             system_instructions: None,
             disable_native_subagents: false,
         };
-        self.feedback_report(&report).chat(&chat_id).ok(true).emit();
+        // Same wire preparation as a chat run: harnesses that read the
+        // canonical skill link as Markdown get it rendered.
+        if !harness.is_native_frontdesk()
+            && !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode)
+        {
+            request.prompt = nia_proto::invocation::harness_prompt(&request.prompt, harness_id);
+        }
         if let Err(error) = self
-            .sessions
-            .dispatch(&chat_id, harness_id, request, None)
+            .registry
+            .prepare_run(harness_id, None, &mut request)
             .await
         {
-            self.fail(&report, &chat_id, &format!("无法启动反馈会话：{error}"));
+            self.wait(&report, &format!("无法准备反馈运行：{error}"));
             return;
         }
 
-        let outcome = watch_session(self, &chat_id, replay, rx).await;
-        self.finish(&report, &chat_id, outcome);
+        let execution_lease = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => {
+                self.finish(&report, SessionOutcome::Cancelled);
+                return;
+            }
+            lease = self.registry.execution_lease(harness_id) => Arc::new(lease),
+        };
+        report_event(
+            &report,
+            "info",
+            "feedback.report_started",
+            "已启动后台智能体提交错误报告",
+        )
+        .ok(true)
+        .data(json!({
+            "reportId": report.id,
+            "title": report.title,
+            "repo": report.repo,
+            "harness": format!("{harness_id:?}"),
+        }))
+        .emit();
+        let outcome = drive_harness(harness, request, Some(execution_lease), &self.cancel).await;
+        self.finish(&report, outcome);
     }
 
     fn wait(&self, report: &PendingReport, reason: &str) {
@@ -676,7 +607,7 @@ impl FeedbackRuntime {
             report,
             "warn",
             "feedback.pending",
-            "错误报告已保存在待上报列表，等待创建反馈会话",
+            "错误报告已保存在待上报列表，等待提交",
         )
         .ok(false)
         .error(reason)
@@ -688,31 +619,7 @@ impl FeedbackRuntime {
         .emit();
     }
 
-    fn fail(&self, report: &PendingReport, chat_id: &str, reason: &str) {
-        mutate_pending(&self.data_dir, &report.id, |entry| {
-            entry.chat_id = Some(chat_id.to_string());
-            entry.attempts = 1;
-            entry.reason = Some(scrub(reason));
-        });
-        report_event(
-            report,
-            "warn",
-            "feedback.failed",
-            "反馈会话创建或启动失败，错误报告仍待上报",
-        )
-        .chat(chat_id)
-        .ok(false)
-        .error(reason)
-        .data(json!({
-            "reportId": report.id,
-            "title": report.title,
-            "chatId": chat_id,
-            "reason": scrub(reason),
-        }))
-        .emit();
-    }
-
-    fn finish(&self, report: &PendingReport, chat_id: &str, outcome: SessionOutcome) {
+    fn finish(&self, report: &PendingReport, outcome: SessionOutcome) {
         match outcome {
             SessionOutcome::Completed { text, result } => {
                 let candidate = result.as_deref().unwrap_or("");
@@ -725,44 +632,40 @@ impl FeedbackRuntime {
                             report,
                             "info",
                             "feedback.submitted",
-                            "反馈会话已提交 GitHub Issue",
+                            "反馈智能体已提交 GitHub Issue",
                         )
-                        .chat(chat_id)
                         .ok(true)
                         .data(json!({
                             "reportId": report.id,
                             "title": report.title,
                             "repo": report.repo,
-                            "chatId": chat_id,
                             "issueUrl": url,
                         }))
                         .emit();
                     }
                     None => self.keep_pending(
                         report,
-                        chat_id,
                         "feedback.pending",
-                        "反馈会话完成但没有返回 GitHub Issue 链接，报告仍待上报",
+                        "反馈智能体完成但没有返回 GitHub Issue 链接，报告仍待上报",
                     ),
                 }
             }
             SessionOutcome::Errored(message) => {
                 let reason = format!(
-                    "反馈会话失败：{}",
+                    "反馈智能体失败：{}",
                     activity::truncate_chars(message.trim(), 300)
                 );
-                self.keep_pending(report, chat_id, "feedback.pending", &reason);
+                self.keep_pending(report, "feedback.pending", &reason);
             }
             SessionOutcome::Interrupted => {
                 self.keep_pending(
                     report,
-                    chat_id,
                     "feedback.pending",
-                    "反馈会话被中断，报告仍待上报",
+                    "反馈智能体被中断，报告仍待上报",
                 );
             }
             SessionOutcome::TimedOut => {
-                let reason = "反馈会话超时（10 分钟），报告仍待上报";
+                let reason = "反馈智能体超时（10 分钟），报告仍待上报";
                 mutate_pending(&self.data_dir, &report.id, |entry| {
                     entry.attempts = 1;
                     entry.reason = Some(reason.to_string());
@@ -771,21 +674,19 @@ impl FeedbackRuntime {
                     report,
                     "warn",
                     "feedback.pending",
-                    "反馈会话超时，错误报告仍待上报",
+                    "反馈智能体超时，错误报告仍待上报",
                 )
-                .chat(chat_id)
                 .ok(false)
                 .error(reason)
                 .data(json!({
                     "reportId": report.id,
                     "title": report.title,
-                    "chatId": chat_id,
                     "reason": reason,
                 }))
                 .emit();
             }
             SessionOutcome::Cancelled => {
-                let reason = "引擎关闭，反馈会话未完成，报告将在重启后重试";
+                let reason = "引擎关闭，反馈智能体未完成，报告将在重启后重试";
                 mutate_pending(&self.data_dir, &report.id, |entry| {
                     entry.attempts = 0;
                     entry.reason = Some(reason.to_string());
@@ -794,14 +695,12 @@ impl FeedbackRuntime {
                     report,
                     "info",
                     "feedback.pending",
-                    "引擎关闭，反馈会话未完成，报告将在重启后重试",
+                    "引擎关闭，反馈智能体未完成，报告将在重启后重试",
                 )
-                .chat(chat_id)
                 .ok(false)
                 .data(json!({
                     "reportId": report.id,
                     "title": report.title,
-                    "chatId": chat_id,
                     "reason": reason,
                 }))
                 .emit();
@@ -809,20 +708,17 @@ impl FeedbackRuntime {
         }
     }
 
-    fn keep_pending(&self, report: &PendingReport, chat_id: &str, action: &str, reason: &str) {
+    fn keep_pending(&self, report: &PendingReport, action: &str, reason: &str) {
         mutate_pending(&self.data_dir, &report.id, |entry| {
-            entry.chat_id = Some(chat_id.to_string());
             entry.attempts = 1;
             entry.reason = Some(scrub(reason));
         });
         report_event(report, "warn", action, "错误报告仍保存在待上报列表")
-            .chat(chat_id)
             .ok(false)
             .error(reason)
             .data(json!({
                 "reportId": report.id,
                 "title": report.title,
-                "chatId": chat_id,
                 "reason": scrub(reason),
             }))
             .emit();
@@ -867,113 +763,99 @@ async fn controller(weak: Weak<FeedbackRuntime>, cancel: CancellationToken) {
     }
 }
 
-#[derive(Default)]
-struct WatchState {
-    last_seq: u64,
-    all_text: String,
-}
-
-async fn watch_session(
-    runtime: &FeedbackRuntime,
-    chat_id: &str,
-    replay: Vec<JournaledEvent>,
-    mut rx: broadcast::Receiver<JournaledEvent>,
+/// Drive the feedback run straight through the harness, with no chat row,
+/// journal or session list entry. Questions are declined immediately so the
+/// run can never block on input; timeout and engine shutdown interrupt it.
+async fn drive_harness(
+    harness: Arc<dyn nia_harness::Harness>,
+    request: RunRequest,
+    execution_lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
+    cancel: &CancellationToken,
 ) -> SessionOutcome {
-    let mut state = WatchState::default();
-    for event in &replay {
-        if let Some(outcome) = observe_event(runtime, &chat_id, &mut state, event) {
-            return outcome;
-        }
-    }
+    use futures::StreamExt;
+    let (_steer_tx, steer_rx) = tokio::sync::mpsc::channel::<SteerMessage>(1);
+    let interrupt = CancellationToken::new();
+    let controls = RunControls {
+        realtime: None,
+        execution_lease,
+        request_input: Box::new(|_questions: Vec<UserInputQuestion>| {
+            let (tx, rx) = tokio::sync::oneshot::channel::<Vec<UserInputAnswer>>();
+            let _ = tx.send(Vec::new());
+            rx
+        }),
+        steering: steer_rx,
+        interrupt: interrupt.clone(),
+        turn: Default::default(),
+    };
+    let mut stream = match harness.run(request, controls).await {
+        Ok(stream) => stream,
+        Err(error) => return SessionOutcome::Errored(format!("无法启动反馈智能体：{error}")),
+    };
     let deadline = tokio::time::Instant::now() + SESSION_TIMEOUT;
-    loop {
+    let mut text = String::new();
+    let mut stream_error: Option<String> = None;
+    let outcome = loop {
         tokio::select! {
-            _ = runtime.cancel.cancelled() => return SessionOutcome::Cancelled,
-            _ = tokio::time::sleep_until(deadline) => {
-                let _ = runtime.sessions.stop_turn(chat_id).await;
-                return SessionOutcome::TimedOut;
-            }
-            received = rx.recv() => {
-                let event = match received {
-                    Ok(event) => event,
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let (gap, new_rx) = match runtime.sessions.subscribe(chat_id, state.last_seq) {
-                            Ok(subscription) => subscription,
-                            Err(error) => {
-                                return SessionOutcome::Errored(format!("反馈会话事件流丢失：{error}"));
-                            }
-                        };
-                        rx = new_rx;
-                        for missed in &gap {
-                            if let Some(outcome) = observe_event(runtime, chat_id, &mut state, missed) {
-                                return outcome;
-                            }
-                        }
-                        continue;
+            _ = cancel.cancelled() => break SessionOutcome::Cancelled,
+            _ = tokio::time::sleep_until(deadline) => break SessionOutcome::TimedOut,
+            next = stream.next() => {
+                let event = match next {
+                    Some(Ok(event)) => event,
+                    Some(Err(error)) => {
+                        break SessionOutcome::Errored(format!("反馈智能体出错：{error}"));
                     }
-                    Err(broadcast::error::RecvError::Closed) => {
-                        return SessionOutcome::Errored("反馈会话事件流已关闭，未收到结果".into());
+                    None => {
+                        break SessionOutcome::Errored(stream_error.take().unwrap_or_else(|| {
+                            "反馈智能体结束但未返回结果".into()
+                        }));
                     }
                 };
-                if let Some(outcome) = observe_event(runtime, chat_id, &mut state, &event) {
-                    return outcome;
+                match event {
+                    AgentEvent::TextDelta { text: delta } => {
+                        text.push_str(&delta);
+                        if text.len() > 64 * 1024 {
+                            let cut = text.len() - 64 * 1024;
+                            if text.is_char_boundary(cut) {
+                                text.drain(..cut);
+                            }
+                        }
+                    }
+                    AgentEvent::Error { message } => {
+                        stream_error = Some(message);
+                    }
+                    AgentEvent::Done {
+                        status,
+                        result,
+                        error,
+                        ..
+                    } => {
+                        break match status {
+                            DoneStatus::Completed => SessionOutcome::Completed {
+                                text: text.clone(),
+                                result,
+                            },
+                            DoneStatus::Errored => SessionOutcome::Errored(
+                                error
+                                    .filter(|text| !text.trim().is_empty())
+                                    .or(stream_error.take())
+                                    .unwrap_or_else(|| "反馈智能体报错结束".into()),
+                            ),
+                            DoneStatus::Interrupted => SessionOutcome::Interrupted,
+                        };
+                    }
+                    _ => {}
                 }
             }
         }
+    };
+    if !matches!(outcome, SessionOutcome::Completed { .. }) {
+        interrupt.cancel();
     }
+    drop(stream);
+    outcome
 }
 
-fn observe_event(
-    runtime: &FeedbackRuntime,
-    chat_id: &str,
-    state: &mut WatchState,
-    event: &JournaledEvent,
-) -> Option<SessionOutcome> {
-    if event.seq <= state.last_seq {
-        return None;
-    }
-    state.last_seq = event.seq;
-    match &event.event {
-        AgentEvent::TextDelta { text } => {
-            state.all_text.push_str(text);
-            if state.all_text.len() > 64 * 1024 {
-                let cut = state.all_text.len() - 64 * 1024;
-                if state.all_text.is_char_boundary(cut) {
-                    state.all_text.drain(..cut);
-                }
-            }
-        }
-        AgentEvent::InputRequested { request_id, .. } => {
-            let _ = runtime
-                .sessions
-                .respond_input(chat_id, request_id, Vec::new());
-        }
-        AgentEvent::Done {
-            status,
-            result,
-            error,
-            ..
-        } => {
-            return Some(match status {
-                DoneStatus::Completed => SessionOutcome::Completed {
-                    text: state.all_text.clone(),
-                    result: result.clone(),
-                },
-                DoneStatus::Errored => SessionOutcome::Errored(
-                    error
-                        .clone()
-                        .filter(|text| !text.trim().is_empty())
-                        .unwrap_or_else(|| "反馈会话报错结束".into()),
-                ),
-                DoneStatus::Interrupted => SessionOutcome::Interrupted,
-            });
-        }
-        _ => {}
-    }
-    None
-}
-
-/// The prompt for a feedback session: canonical skill link, the scrubbed
+/// The prompt for a feedback run: canonical skill link, the scrubbed
 /// report, and the user's local `gh` path.
 fn feedback_prompt(report: &PendingReport, gh_path: &Path, skill_path: &Path) -> String {
     let skill = nia_proto::invocation::Invocation::Skill {
@@ -1087,6 +969,23 @@ fn allow(sig: u64, now: Instant) -> bool {
     true
 }
 
+/// Activity emitted by an agent conversation itself: tool calls, agent turn
+/// failures and generated-image pipeline errors. These describe what the
+/// user's agent did (already recorded in the local activity log), not an App
+/// error, so the feedback switch never turns them into reports.
+pub(crate) fn is_conversation_activity(action: &str) -> bool {
+    matches!(
+        action,
+        "tool.call"
+            | "tool.result"
+            | "turn.error"
+            | "turn.failed"
+            | "image.provider_failed"
+            | "image.cancelled"
+            | "image.incomplete"
+    )
+}
+
 /// An error event reached the activity log. Persist a scrubbed report and
 /// wake the feedback controller; this function itself performs no network I/O.
 pub fn enqueue_error(event: &ActivityEvent) {
@@ -1096,7 +995,10 @@ pub fn enqueue_error(event: &ActivityEvent) {
     if !load_settings(&data_dir).enabled {
         return;
     }
-    if event.category == "feedback" || is_feedback_chat(event.chat.as_deref()) {
+    if event.category == "feedback"
+        || is_feedback_chat(event.chat.as_deref())
+        || is_conversation_activity(&event.action)
+    {
         return;
     }
     if !allow(signature(event), Instant::now()) {
@@ -1108,7 +1010,7 @@ pub fn enqueue_error(event: &ActivityEvent) {
         &report,
         "info",
         "feedback.pending",
-        "错误报告已生成，等待反馈会话提交",
+        "错误报告已生成，等待后台智能体提交",
     )
     .ok(true)
     .data(json!({
@@ -1188,24 +1090,134 @@ fn diagnostic_step(event: &ActivityEvent, failure_at: i64) -> Value {
     })
 }
 
-fn build_report(event: &ActivityEvent, fragment: &[ActivityEvent]) -> PendingReport {
-    let code = diagnostic_code(event)
-        .map(|c| format!("[{c}] "))
+fn data_str<'a>(event: &'a ActivityEvent, key: &str) -> Option<&'a str> {
+    event
+        .data
+        .as_ref()
+        .and_then(|data| data.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// Single-line, scrubbed and capped text for titles and bullets.
+fn collapse_line(input: &str, max: usize) -> String {
+    let joined = input.split_whitespace().collect::<Vec<_>>().join(" ");
+    let scrubbed = scrub(&joined);
+    activity::truncate_chars(scrubbed.trim(), max)
+}
+
+fn issue_title(event: &ActivityEvent) -> String {
+    let summary = collapse_line(&event.summary, 90);
+    let error_head = event
+        .error
+        .as_deref()
+        .and_then(|error| error.lines().find(|line| !line.trim().is_empty()))
+        .map(|line| collapse_line(line, 90))
         .unwrap_or_default();
-    let title = format!("[自动上报] {code}{}", diagnostic_action(&event.action));
+    let mut headline = if summary.is_empty() {
+        diagnostic_action(&event.action).to_string()
+    } else if event.action == "engine.panic" {
+        format!("引擎崩溃：{summary}")
+    } else {
+        summary
+    };
+    // Skip the error head when the summary already carries it.
+    let error_head = if error_head.is_empty() || headline == error_head {
+        String::new()
+    } else {
+        let probe: String = error_head.chars().take(24).collect();
+        if headline.contains(&probe) {
+            String::new()
+        } else {
+            error_head
+        }
+    };
+    if event.action == "engine.panic"
+        && let Some(location) = data_str(event, "location")
+    {
+        headline.push_str(&format!(" @ {}", collapse_line(location, 80)));
+    } else if !error_head.is_empty() {
+        headline.push('：');
+        headline.push_str(&error_head);
+    }
+    let code = diagnostic_code(event)
+        .filter(|code| !headline.contains(&code.to_string()))
+        .map(|code| format!("[{code}] "))
+        .unwrap_or_default();
+    activity::truncate_chars(&format!("[自动上报] {code}{headline}"), 120)
+}
+
+fn build_report(event: &ActivityEvent, fragment: &[ActivityEvent]) -> PendingReport {
+    let fingerprint = signature(event);
+    let phase = diagnostic_action(&event.action);
+    let title = issue_title(event);
     let mut body = String::new();
-    body.push_str("### 自动上报的错误日志\n\n仅包含诊断字段；详细记录仅在本机查看。\n\n#### 日志片段\n\n```jsonl\n");
+    body.push_str("### 错误摘要\n\n");
+    body.push_str(&format!(
+        "- **事件**：`{}.{}`（诊断阶段 `{phase}`）\n",
+        event.category, event.action
+    ));
+    let summary = collapse_line(&event.summary, 400);
+    if !summary.is_empty() {
+        body.push_str(&format!("- **摘要**：{summary}\n"));
+    }
+    if let Some(code) = diagnostic_code(event) {
+        body.push_str(&format!("- **HTTP 状态**：{code}\n"));
+    }
+    if let Some(duration) = event.duration_ms {
+        body.push_str(&format!("- **耗时**：{duration} ms\n"));
+    }
+    if !event.time.trim().is_empty() {
+        body.push_str(&format!("- **发生时间**：{}\n", event.time.trim()));
+    }
+    body.push_str(&format!(
+        "- **错误指纹**：`nia-fp-{fingerprint:016x}`（同一指纹表示同一个错误，查重时以此为准）\n"
+    ));
+
+    body.push_str("\n### 错误信息\n\n");
+    match event
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|error| !error.is_empty())
+    {
+        Some(error) => {
+            let text = activity::truncate_chars(&scrub(error), 4_000);
+            body.push_str("```text\n");
+            body.push_str(text.trim_end());
+            body.push_str("\n```\n");
+        }
+        None => body.push_str("事件没有附带错误文本。\n"),
+    }
+    if let Some(target) = data_str(event, "target") {
+        body.push_str(&format!(
+            "\n- **来源模块**：`{}`\n",
+            collapse_line(target, 120)
+        ));
+    }
+    if let Some(location) = data_str(event, "location") {
+        body.push_str(&format!("- **位置**：`{}`\n", collapse_line(location, 200)));
+    }
+    if let Some(backtrace) = data_str(event, "backtrace") {
+        body.push_str("\n### 堆栈\n\n```text\n");
+        body.push_str(activity::truncate_chars(&scrub(backtrace), 4_000).trim_end());
+        body.push_str("\n```\n");
+    }
+
+    body.push_str("\n### 日志片段\n\n按发生顺序的脱敏诊断步骤：\n\n```jsonl\n");
     for item in fragment {
         body.push_str(&diagnostic_step(item, event.ts).to_string());
         body.push('\n');
     }
-    body.push_str("```\n\n#### 运行环境\n\n");
+    body.push_str("```\n\n### 运行环境\n\n");
     body.push_str(&format!("- Nia：{}\n", env!("CARGO_PKG_VERSION")));
     body.push_str(&format!(
         "- 系统：{} {}\n",
         std::env::consts::OS,
         std::env::consts::ARCH
     ));
+    body.push_str("\n---\n\n<sub>由 Nia「反馈错误日志」自动提交；报告仅含脱敏后的诊断字段，完整日志保存在用户本机。</sub>\n");
     let repo = feedback_repo();
     let github_url = format!(
         "https://github.com/{repo}/issues/new?title={}&body={}&labels=auto-reported",
@@ -1360,14 +1372,20 @@ mod tests {
             pid: 1,
             level: "error".into(),
             category: "bot".into(),
-            action: "turn.failed".into(),
-            summary: "private conversation".into(),
+            action: "queue.failed".into(),
+            summary: "会话队列处理失败".into(),
             trace: Some("private trace".into()),
             chat: Some("private chat".into()),
             ticket: Some("private ticket".into()),
             code: Some("520".into()),
-            error: Some("HTTP 520 private request".into()),
-            data: Some(json!({"prompt": "private prompt", "output": "private tool output"})),
+            error: Some(
+                "HTTP 520 upstream timeout for /Users/alice/project Bearer abcdefghijklmnop".into(),
+            ),
+            data: Some(json!({
+                "prompt": "private prompt",
+                "output": "private tool output",
+                "location": "crates/engine/src/doc_host.rs:42",
+            })),
             ..Default::default()
         }
     }
@@ -1376,18 +1394,84 @@ mod tests {
     fn report_contains_event_and_fragment() {
         let event = sample_event();
         let report = build_report(&event, std::slice::from_ref(&event));
-        assert!(report.title.contains("520"));
-        assert!(report.body.contains("日志片段"));
+        // Readable title: summary plus the error head, with the HTTP code.
+        assert!(report.title.starts_with("[自动上报] 会话队列处理失败：HTTP 520"));
+        assert!(report.title.contains("upstream timeout"));
+        // Body carries the scrubbed error text and the panic/location fields,
+        // but never private data, identifiers or credentials.
+        assert!(report.body.contains("### 错误摘要"));
+        assert!(report.body.contains("### 错误信息"));
+        assert!(report.body.contains("### 日志片段"));
+        assert!(report.body.contains("### 运行环境"));
+        assert!(report.body.contains("HTTP 520 upstream timeout"));
+        assert!(report.body.contains("<redacted>"));
+        assert!(report.body.contains("crates/engine/src/doc_host.rs:42"));
+        assert!(report.body.contains("nia-fp-"));
         assert!(report.body.contains("\"httpStatus\":520"));
-        assert!(!report.body.contains("private"));
-        assert!(!report.title.contains("private"));
-        assert!(!report.github_url.contains("private"));
+        assert!(report.body.contains(&format!("Nia：{}", env!("CARGO_PKG_VERSION"))));
+        for secret in ["private", "alice", "abcdefghijklmnop"] {
+            assert!(!report.body.contains(secret), "body leaked {secret}");
+            assert!(!report.title.contains(secret), "title leaked {secret}");
+            assert!(!report.github_url.contains(secret), "url leaked {secret}");
+        }
         assert!(report.github_url.starts_with("https://github.com/"));
         assert_eq!(report.repo, DEFAULT_REPO);
         assert_eq!(
             report_event(&report, "info", "feedback.submitted", "submitted").trace,
             event.trace,
         );
+    }
+
+    #[test]
+    fn panic_title_and_body_carry_location_and_backtrace() {
+        let mut event = sample_event();
+        event.action = "engine.panic".into();
+        event.category = "error".into();
+        event.code = None;
+        event.summary = "called `Option::unwrap()` on a `None` value".into();
+        event.error = Some(
+            "called `Option::unwrap()` on a `None` value\nthread panicked".into(),
+        );
+        event.data = Some(json!({
+            "location": "crates/engine/src/lib.rs:12",
+            "backtrace": "0: nia::main /Users/alice/src\n1: core",
+        }));
+        let report = build_report(&event, std::slice::from_ref(&event));
+        assert!(report.title.starts_with("[自动上报] 引擎崩溃：called `Option::unwrap()`"));
+        assert!(report.title.contains("crates/engine/src/lib.rs:12"));
+        assert!(report.body.contains("### 堆栈"));
+        assert!(report.body.contains("0: nia::main /Users/<redacted>"));
+        assert!(!report.body.contains("alice"));
+    }
+
+    #[test]
+    fn conversation_activity_is_never_reported() {
+        for action in [
+            "tool.call",
+            "tool.result",
+            "turn.error",
+            "turn.failed",
+            "image.provider_failed",
+        ] {
+            assert!(is_conversation_activity(action), "{action} is conversation activity");
+        }
+        for action in [
+            "engine.panic",
+            "engine.error",
+            "bot.error",
+            "queue.failed",
+            "turn.dispatch_failed",
+            "dispatch.failed",
+            "scheduler.failed",
+            "lease.recover_failed",
+            "heartbeat.failed",
+            "channel.route_failed",
+            "channel.reply_failed",
+            "image.import_failed",
+            "task.queue_failed",
+        ] {
+            assert!(!is_conversation_activity(action), "{action} is an App error");
+        }
     }
 
     #[test]
@@ -1670,7 +1754,6 @@ mod tests {
         let report = build_report(&event, std::slice::from_ref(&event));
         push_pending(dir.path(), report.clone(), None);
         crate::feedback::notify_runtime(dir.path());
-        let runtime = core.feedback_runtime.get().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if !prompts.lock().unwrap().is_empty() && pending_reports(dir.path()).is_empty() {
@@ -1696,10 +1779,8 @@ mod tests {
         assert!(scratch.join(".claude/skills/feedback/SKILL.md").is_file());
         assert_eq!(request.cwd, scratch.to_string_lossy());
         assert!(pending_reports(dir.path()).is_empty());
-        let chats = runtime.read_feedback_chat_ids_for_test();
-        assert_eq!(chats.len(), 1);
-        let chat = core.workspace.chat(&chats[0]).unwrap().unwrap();
-        assert!(chat.title.unwrap_or_default().contains("反馈错误日志"));
+        // The run never creates a Nia chat: nothing shows up in the session list.
+        assert!(core.workspace.read_chats().unwrap().is_empty());
         // A failure keeps pending; the reply can then be re-read for the URL.
         *reply.lock().unwrap() = "抱歉，gh 未登录，无法创建 Issue".into();
         let fail_report = build_report(&sample_event(), &[sample_event()]);
@@ -1735,9 +1816,4 @@ mod tests {
         core.shutdown().await;
     }
 
-    impl FeedbackRuntime {
-        fn read_feedback_chat_ids_for_test(&self) -> Vec<String> {
-            lock(&self.feedback_chats).clone()
-        }
-    }
 }

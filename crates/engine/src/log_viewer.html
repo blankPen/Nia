@@ -378,15 +378,15 @@
     sw.classList.toggle("on", !!f.enabled);
     sw.onclick = function () { setFeedback(!f.enabled); };
     var targetText = f.target === "feedback-skill"
-      ? "自动创建 Nia 反馈会话，由 feedback skill 调用本机 gh CLI 查重并提交 GitHub Issue（仓库 " + f.repo + "）"
-      : "未找到本机 gh CLI：错误报告先保存在本机待上报列表，安装并登录 gh 后可重试创建反馈会话";
-    $("fbDesc").textContent = (f.enabled ? "已开启：" : "已关闭：") + targetText + "。触发报错（如 HTTP 520）时上报同一链路的脱敏诊断片段。";
+      ? "自动在后台调用反馈 skill，用本机 gh CLI 查重并提交 GitHub Issue（仓库 " + f.repo + "），不会创建 Nia 会话"
+      : "未找到本机 gh CLI：错误报告先保存在本机待上报列表，安装并登录 gh 后可重试提交";
+    $("fbDesc").textContent = (f.enabled ? "已开启：" : "已关闭：") + targetText + "。只上报 App 自身错误（引擎 panic、RPC、队列、派发等），会话里的工具调用失败不上报。";
     var box = $("fbPending");
     var reports = f.pendingReports || [];
     if (!reports.length) { box.style.display = "none"; box.innerHTML = ""; return; }
     box.style.display = "";
     box.innerHTML = "<div class='row'><b>待上报 " + esc(reports.length) + " 条</b>" +
-      '<button class="sm" id="btnRetry">立即重试创建反馈会话</button></div>' +
+      '<button class="sm" id="btnRetry">立即重试提交</button></div>' +
       reports.slice().reverse().map(function (r) {
         var links = [];
         if (r.issueUrl) links.push('<a href="' + esc(r.issueUrl) + '" target="_blank" rel="noopener">查看 Issue</a>');
@@ -395,12 +395,12 @@
         return "<div class='row'><span>" + esc(r.title) + "</span>" +
           links.join("") +
           (r.reason ? "<span style='color:var(--muted)'>" + esc(r.reason) + "</span>" : "") +
-          (!r.chatId ? '<span style="color:var(--muted)">尚未创建反馈会话</span>' : "") + "</div>";
+           + "</div>";
       }).join("");
     var retry = $("btnRetry");
     if (retry) retry.onclick = function () {
       fetch("api/feedback/retry", { method: "POST" }).then(function () {
-        toast("已开始创建反馈会话");
+        toast("已开始提交反馈报告");
         setTimeout(loadFeedback, 1500);
       });
     };

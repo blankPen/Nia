@@ -1230,8 +1230,10 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			opened(r.path)
 		end)
 	end
-	-- A passage quoted (its menu's Quote or bar's Quote): a chip on its own
-	-- draft, as the chat page's.
+	-- A passage quoted or marked (its menu's Quote or Mark, or the bar's): a
+	-- chip on its own draft, as the chat page's. A subagent is only read,
+	-- with no draft of its own: its chip waits on its parent's, where it
+	-- was spawned.
 	local draft = ui.state(`chat_lane_draft_{chat}`, "")
 	local quotes = ui.state(`chat_lane_quotes_{chat}`, {} :: { [string]: string })
 	local function attach_quote(q: any)
@@ -1242,7 +1244,28 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			end)
 			return
 		end
+		if tab.kind == "subagent" then
+			Shared.attach_quote(q, data.parent)
+			Shared.focus:add(1)
+			return
+		end
 		Shared.attach_quote(q, chat)
+		focus:add(1)
+	end
+	local function attach_mark(mk: any)
+		if split then
+			route.open_session(chat)
+			ui.after(0, function()
+				Shared.attach_mark(mk)
+			end)
+			return
+		end
+		if tab.kind == "subagent" then
+			Shared.attach_mark(mk, data.parent)
+			Shared.focus:add(1)
+			return
+		end
+		Shared.attach_mark(mk, chat)
 		focus:add(1)
 	end
 	local function make_transcript(): Node
@@ -1275,6 +1298,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			return prefs.compact_transcript:get()
 		end,
 		on_attach = attach_quote,
+		on_mark = attach_mark,
 		find = if split then nil else find.marks(),
 		-- (A subagent's liveness is its own doc's: no session of its own.)
 		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any

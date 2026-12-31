@@ -22,6 +22,12 @@ local term_said: { string } = {}
 local term_calls = ui.state("test_term_calls", "")
 -- Output the stub terminal shows (rows of text, above its own line).
 local term_output = ui.state("test_term_output", "")
+-- The words selected in the stub terminal (what zgx's terminal copies on
+-- copy-on-select and on `copy_to_clipboard`), and where its pointer last
+-- was in the terminal node's own points.
+local term_selected = ui.state("test_term_selected", "")
+local term_pointer_x = ui.state("test_term_pointer_x", 260)
+local term_pointer_y = ui.state("test_term_pointer_y", 52)
 local function term_note(what: string)
 	table.insert(term_said, what)
 	term_calls:set(table.concat(term_said, ","))
@@ -80,15 +86,25 @@ tapi.term = function(key: string, options: any?): any
 			end
 			term_note(`blur:{key}`)
 		end
-		-- (Its own search's actions: what the find bar asks of it.)
+		-- (Its own actions: what the find bar and the selection's menu ask
+		-- of it. Copying writes the words selected, as Ghostty's binding
+		-- does; with nothing selected it writes nothing.)
 		s.binding = function(_self: any, action: string)
 			term_note(`bind:{action}`)
+			if action == "copy_to_clipboard" then
+				local text = term_selected:peek()
+				if type(text) == "string" and text ~= "" then
+					pcall(ui.clipboard.write, text)
+				end
+			end
 		end
 		sessions[key] = s
 	end
 	if s then
 		-- (Whether it has the keyboard: zgx's terminal says, its view's.)
 		s.focused = term_focus:peek()[key] == true
+		-- (Where its pointer is: the terminal's own, from its node's corner.)
+		s.pointer = { x = term_pointer_x:peek(), y = term_pointer_y:peek() }
 	end
 	return s
 end
@@ -568,6 +584,29 @@ local term_draft = ui.state("test_term_draft", "")
 -- What the terminal's session calls itself (the engine's title for it): a
 -- mark's label shows it after the terminal's id.
 local term_title = ui.state("test_term_title", "")
+ui.command {
+	id = "test.title_terminal",
+	title = "Name the terminal",
+	run = function()
+		local title = term_title:peek()
+		for _, s in sessions do
+			s.title = title
+		end
+	end,
+}
+-- A primary drag over the terminal's native view ended: what the host
+-- writes on `terminal.drag_select` (`test_term_drag_moved` false for a
+-- plain click).
+local term_drag_seq = 0
+local term_drag_moved = ui.state("test_term_drag_moved", true)
+ui.command {
+	id = "test.drag_terminal",
+	title = "End a drag in the terminal",
+	run = function()
+		term_drag_seq = term_drag_seq + 1
+		ui.shared("terminal.drag_select", nil):set { seq = term_drag_seq, moved = term_drag_moved:peek() }
+	end,
+}
 ui.command {
 	id = "test.select_terminal",
 	title = "Select text in the terminal",

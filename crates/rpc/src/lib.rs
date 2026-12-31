@@ -267,6 +267,32 @@ pub mod methods {
     pub const CREATE_BOT_TASK: &str = "CreateBotTask";
     /// `{taskId}` → `BotTask`. Stops the background chat if it is running.
     pub const CANCEL_BOT_TASK: &str = "CancelBotTask";
+
+    /// Scheduled tasks as `ScheduledTask` rows: current list first, then
+    /// every change. `{changes:true}` gets keyed diffs (`id`).
+    pub const WATCH_SCHEDULED_TASKS: &str = "WatchScheduledTasks";
+    /// One snapshot of the scheduled task list.
+    pub const LIST_SCHEDULED_TASKS: &str = "ListScheduledTasks";
+    /// `{taskId}` → the whole `ScheduledTask`.
+    pub const GET_SCHEDULED_TASK: &str = "GetScheduledTask";
+    /// `{name, prompt, projectSpaceId?, projectName?, projectPath?,
+    /// schedule, enabled?}` → the new `ScheduledTask`.
+    pub const CREATE_SCHEDULED_TASK: &str = "CreateScheduledTask";
+    /// `{taskId, name, prompt, projectSpaceId?, projectName?, projectPath?,
+    /// schedule}` → the updated `ScheduledTask`.
+    pub const UPDATE_SCHEDULED_TASK: &str = "UpdateScheduledTask";
+    /// `{taskId}` → `{deleted}`. Removes the task and its run history.
+    pub const DELETE_SCHEDULED_TASK: &str = "DeleteScheduledTask";
+    /// `{taskId, enabled}` → the `ScheduledTask`.
+    pub const SET_SCHEDULED_TASK_ENABLED: &str = "SetScheduledTaskEnabled";
+    /// `{taskId}` → the started `ScheduledTaskRun` (status `running`).
+    /// Bypasses the schedule; does not move the next scheduled slot.
+    pub const RUN_SCHEDULED_TASK: &str = "RunScheduledTask";
+    /// `{taskId?, limit?}` → `ScheduledTaskRun` rows, newest first.
+    pub const LIST_SCHEDULED_TASK_RUNS: &str = "ListScheduledTaskRuns";
+    /// `{runId}` → `ScheduledTaskRun`. Interrupts its chat and marks the run
+    /// cancelled.
+    pub const CANCEL_SCHEDULED_TASK_RUN: &str = "CancelScheduledTaskRun";
     /// `{botId, text, topic?}` → `{stored}`. Writes one line into `MEMORY.md`
     /// (or `memory/<topic>.md`, leaving an index line that points at it); a
     /// duplicate is not written twice.

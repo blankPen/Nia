@@ -215,8 +215,13 @@ return function(props: Props): Node
 		ui.show(
 			function(): boolean
 				-- (A plugin's page has a panel of its own too.)
-				-- (Under settings, as the chats stand there: in v3 it's beside them.)
-				local name = if props.panel_on_home == true then route.chat:get().name else route.current:get().name
+				-- (Under settings, as the chats stand there: in v3 it's beside them;
+				-- but the panel steps aside in settings, so its toggle does too.)
+				local now = route.current:get().name
+				if now == "settings" then
+					return false
+				end
+				local name = if props.panel_on_home == true then route.chat:get().name else now
 				return name == "session" or name == "plugin" or (props.panel_on_home == true and name == "home")
 			end,
 			-- The session's panel: the sidebar's glyph mirrored (its panel at

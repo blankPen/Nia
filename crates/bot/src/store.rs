@@ -29,6 +29,8 @@ pub use outcome::TriageClaim;
 
 mod notices;
 pub use notices::{ChannelHealth, VerifiedNotice};
+mod scheduled;
+pub use scheduled::{NewScheduledRun, NewScheduledTask, ScheduledTaskPatch};
 mod migrations;
 mod ticket_state;
 use ticket_state::require_current_state;

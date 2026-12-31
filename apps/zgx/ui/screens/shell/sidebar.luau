@@ -1935,6 +1935,7 @@ end
 -- The Bots screens' own row in the sidebar, over the plugins' pages: one
 -- line to the Bots (their list, board and inbox are tabs of it).
 local BOTS_PAGE = "bots"
+local SCHEDULED_PAGE = "scheduled"
 -- Pages kept out of the sidebar (NIA-100): the Bots tickets row ("Issues")
 -- and the GitHub plugin's pull requests page. Their pages and routes stay,
 -- only the sidebar entries are hidden.
@@ -1944,10 +1945,12 @@ local HIDDEN_PAGES: { [string]: { [string]: boolean } } = {
 }
 local plugin_pages = ui.shared("plugins.pages", {} :: { any })
 local sidebar_pages = ui.computed(function(): { any }
-	local out: { any } = {}
+	local out: { any } = {
+		{ plugin = SCHEDULED_PAGE, id = "list", class = "scheduled-page-row", title = ui.t("scheduled.nav"):get(), icon = "calendar" },
+	}
 	for _, page in plugin_pages:get() do
 		local hidden = HIDDEN_PAGES[page.plugin]
-		if page.plugin ~= BOTS_PAGE and not (hidden and hidden[page.id]) then
+		if page.plugin ~= BOTS_PAGE and page.plugin ~= SCHEDULED_PAGE and not (hidden and hidden[page.id]) then
 			table.insert(out, page)
 		end
 	end
@@ -2051,6 +2054,10 @@ M.Sidebar = ui.component(function(props: Props): Node
 		on_page = function(page: any)
 			if page.plugin == BOTS_PAGE then
 				route.bots(page.id or "board")
+				return
+			end
+			if page.plugin == SCHEDULED_PAGE then
+				route.scheduled()
 				return
 			end
 			route.plugin_page(page.plugin, page.id)

@@ -6,7 +6,9 @@
 //! diagnostics. This log is the user-facing record: readable in the engine's
 //! local HTML viewer (`log_viewer.rs`), queryable by AI through the
 //! `query_logs` MCP tool / RPC, and the source of the scrubbed diagnostic
-//! reports that `feedback.rs` hands to dedicated feedback sessions.
+//! reports that `feedback.rs` hands to a background agent run (no Nia chat).
+//! Conversation-level events (tool calls, agent turns, image generation) stay
+//! in this local log only and are never turned into feedback reports.
 //!
 //! Lines carry a `trace` id (one user action / one Bot turn), domain keys
 //! (`chat`, `bot`, `ticket`) for filtering, an outcome (`ok`, `code`,
