@@ -494,6 +494,8 @@ struct Inner {
     /// [`crate::Repos::scratch_root`]; bare tests fall back to
     /// `~/.nia/scratch`.
     scratch_root: OnceLock<std::path::PathBuf>,
+    /// Engine data directory (for `/feedback` skill installs and log lookup).
+    data_dir: OnceLock<std::path::PathBuf>,
     /// Fired with `(chat_id, cwd)` when a user prompt starts a turn (fresh
     /// dispatch or accepted steer) — the diff sync snapshots the checkout tree
     /// for the Changes pane's "Latest turn" scope. Absent in bare tests.
@@ -797,6 +799,7 @@ impl SessionsEngine {
                 titles: OnceLock::new(),
                 generated_images: OnceLock::new(),
                 scratch_root: OnceLock::new(),
+                data_dir: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 plugins: OnceLock::new(),
                 mcp_servers: OnceLock::new(),
@@ -1067,6 +1070,11 @@ impl SessionsEngine {
     /// Where projectless chats' scratch folders resolve (set once at boot).
     pub(crate) fn set_scratch_root(&self, root: std::path::PathBuf) {
         let _ = self.inner.scratch_root.set(root);
+    }
+
+    /// Where this engine's data directory lives (set once at boot).
+    pub(crate) fn set_data_dir(&self, root: std::path::PathBuf) {
+        let _ = self.inner.data_dir.set(root);
     }
 
     pub fn set_generated_images(
@@ -1780,6 +1788,14 @@ impl SessionsEngine {
             .unwrap_or_else(|| crate::repos::home_dir().join(".nia").join("scratch"));
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
+        // `/feedback [说明]` invokes the built-in feedback skill: analyse the
+        // local activity log with the user's note and report through `gh`.
+        if let Some(data_dir) = self.inner.data_dir.get()
+            && let Some(rewritten) =
+                crate::feedback::user_feedback_prompt(data_dir, &request.prompt)
+        {
+            request.prompt = rewritten;
+        }
         // Native-only catalog entries have no portable file fallback. Reject
         // cross-harness delivery before recording or routing the user turn.
         nia_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)

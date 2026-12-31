@@ -1,61 +1,92 @@
-//! Automatic error feedback through a dedicated background agent run.
+//! Periodic error feedback through the Bot ticket system.
 //!
-//! When the "反馈错误日志" switch is on, App-level activity errors (for
-//! example an engine panic, a failed RPC, or an upstream HTTP 520) are first
-//! written to `{data}/logs/feedback-pending.jsonl` as a scrubbed diagnostic
-//! report. Errors raised inside a user's conversation (tool calls, agent
-//! turns, image generation) are conversation output, not App errors, and
-//! never become reports.
+//! When the "反馈错误日志" switch is on, the engine runs a low-frequency
+//! background scanner over its own activity log (`logs/activity/activity-*.jsonl`).
+//! It remembers a byte cursor per file plus the error signatures it has
+//! already turned into tickets, so each new App-level error (for example an
+//! engine panic, a failed RPC, or an upstream HTTP 520) becomes one scrubbed
+//! diagnostic report in `logs/feedback-pending.jsonl` and then one log-analysis
+//! ticket in the Bot ledger. The scanner never calls GitHub or opens an Issue
+//! itself: a Bot worker analyses the report and uses the user's local `gh` CLI
+//! (`gh issue list` / `gh issue view` / `gh issue create`) to dedupe and open
+//! the GitHub Issue.
 //!
-//! The engine's feedback controller then runs the selected harness directly
-//! in a scratch folder with the built-in `feedback` skill installed. No chat
-//! row is created, so the run never shows up in the user's session list.
-//! The skill uses the user's local `gh` CLI (`gh issue list` / `gh issue
-//! view` / `gh issue create`) to dedupe and open a GitHub Issue; Nia itself
-//! makes no HTTP request to GitHub and never reads or writes a GitHub token.
+//! Errors raised inside a user's conversation (tool calls, agent turns, image
+//! generation) are conversation output, not App errors, and never become
+//! reports. No message body, prompt, tool output, image, local path, secret
+//! or session id leaves the device; reports only carry allowlisted diagnostic
+//! metadata.
 //!
-//! Reports are deduplicated per error signature, capped per process, and only
-//! allowlisted diagnostic metadata leaves the device. A report stays pending
-//! until the background run returns an Issue URL; a missing `gh`, a run
-//! failure or timeout, or engine shutdown leave it pending for a later retry.
+//! Users can also send `/feedback [说明]` in a chat: the prompt is rewritten to
+//! invoke the built-in `feedback` skill, which analyses the local activity log
+//! together with the user's message and reports the problem through `gh`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use nia_harness::{RunControls, SteerMessage};
-use nia_proto::{
-    AccessMode, AgentEvent, DoneStatus, HarnessId, RunRequest, SandboxLevel, UserInputAnswer,
-    UserInputQuestion,
-};
+use nia_proto::bot::{Bot, ProjectBinding, Ticket, TicketCompletionPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::activity::{self, ActivityEvent};
-use crate::registry::HarnessRegistry;
+use crate::bot::{self, BotDeps};
 
 const DEFAULT_REPO: &str = "blankPen/Nia";
 const SKILL_NAME: &str = "feedback";
 const SKILL_SOURCE: &str = include_str!("feedback_skill/SKILL.md");
-const DEDUP_WINDOW: Duration = Duration::from_secs(10 * 60);
-const MAX_REPORTS_PER_PROCESS: usize = 20;
+/// Default scan interval: low frequency, every 6 hours.
+const DEFAULT_SCAN_INTERVAL_SECS: u64 = 6 * 60 * 60;
+const MIN_SCAN_INTERVAL_SECS: u64 = 1;
+const MAX_SCAN_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
+/// At most this many new reports are queued per scan; the remaining log lines
+/// stay behind the cursor for the next scan.
+const MAX_NEW_REPORTS_PER_SCAN: usize = 10;
+/// At most this many analysis tickets are created per scan.
+const MAX_TICKETS_PER_SCAN: usize = 10;
 const MAX_PENDING: usize = 50;
+/// Persistent signature table size: old signatures are evicted oldest-first.
+const MAX_SEEN_SIGNATURES: usize = 2_000;
+const SCAN_STATE_FORMAT: u8 = 1;
 const FRAGMENT_MAX: usize = 60;
-const SESSION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const REPORT_FORMAT: u8 = 2;
 static PENDING_WRITE: Mutex<()> = Mutex::new(());
 
-/// The persisted switch.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+fn default_scan_interval_secs() -> u64 {
+    DEFAULT_SCAN_INTERVAL_SECS
+}
+
+fn normalize_scan_interval(secs: u64) -> u64 {
+    if secs == 0 {
+        DEFAULT_SCAN_INTERVAL_SECS
+    } else {
+        secs.clamp(MIN_SCAN_INTERVAL_SECS, MAX_SCAN_INTERVAL_SECS)
+    }
+}
+
+/// The persisted switch and scan cadence.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FeedbackSettings {
     pub enabled: bool,
+    #[serde(default = "default_scan_interval_secs")]
+    pub scan_interval_secs: u64,
 }
 
-/// One scrubbed error report kept until the background agent submits it.
+impl Default for FeedbackSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scan_interval_secs: DEFAULT_SCAN_INTERVAL_SECS,
+        }
+    }
+}
+
+/// One scrubbed error report kept until a log-analysis ticket is created.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingReport {
@@ -79,8 +110,46 @@ pub struct PendingReport {
     pub last_attempt_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Error signature (`nia-fp-...` hex) used for persistent deduplication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_trace: Option<String>,
+}
+
+/// Persistent incremental scan state: per-file byte cursors and the history
+/// of error signatures already turned into tickets.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ScanState {
+    format: u8,
+    cursors: BTreeMap<String, u64>,
+    seen: BTreeMap<String, SeenSignature>,
+    last_scan_at: Option<i64>,
+    next_scan_at: Option<i64>,
+}
+
+impl Default for ScanState {
+    fn default() -> Self {
+        Self {
+            format: SCAN_STATE_FORMAT,
+            cursors: BTreeMap::new(),
+            seen: BTreeMap::new(),
+            last_scan_at: None,
+            next_scan_at: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SeenSignature {
+    first_seen: i64,
+    last_seen: i64,
+    #[serde(default)]
+    count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ticket_id: Option<String>,
 }
 
 /// What the settings UI and viewer show about the feedback state.
@@ -95,6 +164,9 @@ pub struct FeedbackStatus {
     pub repo: String,
     pub pending: usize,
     pub pending_reports: Vec<PendingReport>,
+    pub scan_interval_secs: u64,
+    pub last_scan_at: Option<i64>,
+    pub next_scan_at: Option<i64>,
 }
 
 fn settings_path(data_dir: &Path) -> PathBuf {
@@ -109,18 +181,59 @@ fn chats_path(data_dir: &Path) -> PathBuf {
     data_dir.join("logs").join("feedback-chats.json")
 }
 
-/// Load the switch (default off).
+fn state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("logs").join("feedback-scan-state.json")
+}
+
+/// Load the switch (default off, default low-frequency scan interval).
 pub fn load_settings(data_dir: &Path) -> FeedbackSettings {
-    std::fs::read(settings_path(data_dir))
+    let mut settings = std::fs::read(settings_path(data_dir))
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .and_then(|bytes| serde_json::from_slice::<FeedbackSettings>(&bytes).ok())
+        .unwrap_or_default();
+    settings.scan_interval_secs = normalize_scan_interval(settings.scan_interval_secs);
+    settings
 }
 
 /// Persist the switch.
 pub fn save_settings(data_dir: &Path, settings: &FeedbackSettings) -> std::io::Result<()> {
+    let mut settings = settings.clone();
+    settings.scan_interval_secs = normalize_scan_interval(settings.scan_interval_secs);
     let path = settings_path(data_dir);
-    let body = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    let body = serde_json::to_vec_pretty(&settings).map_err(std::io::Error::other)?;
+    crate::private_file::write_private_atomic(&path, &body).map_err(std::io::Error::other)
+}
+
+/// Update any subset of the settings, preserving the other fields (the old
+/// settings UI only sends `enabled`, so the scan interval must survive it).
+pub fn update_settings(
+    data_dir: &Path,
+    enabled: Option<bool>,
+    scan_interval_secs: Option<u64>,
+) -> std::io::Result<FeedbackSettings> {
+    let mut settings = load_settings(data_dir);
+    if let Some(enabled) = enabled {
+        settings.enabled = enabled;
+    }
+    if let Some(interval) = scan_interval_secs {
+        settings.scan_interval_secs = normalize_scan_interval(interval);
+    }
+    save_settings(data_dir, &settings)?;
+    Ok(settings)
+}
+
+fn load_state(data_dir: &Path) -> ScanState {
+    let mut state = std::fs::read(state_path(data_dir))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ScanState>(&bytes).ok())
+        .unwrap_or_default();
+    state.format = SCAN_STATE_FORMAT;
+    state
+}
+
+fn save_state(data_dir: &Path, state: &ScanState) -> std::io::Result<()> {
+    let path = state_path(data_dir);
+    let body = serde_json::to_vec_pretty(state).map_err(std::io::Error::other)?;
     crate::private_file::write_private_atomic(&path, &body).map_err(std::io::Error::other)
 }
 
@@ -180,7 +293,10 @@ fn push_pending(data_dir: &Path, mut report: PendingReport, reason: Option<&str>
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut reports = pending_reports(data_dir);
-    reports.retain(|r| !(r.title == report.title && r.body == report.body));
+    reports.retain(|r| {
+        !(r.title == report.title && r.body == report.body)
+            && !(report.signature.is_some() && r.signature == report.signature)
+    });
     report.reason = reason.map(scrub);
     reports.push(report);
     if reports.len() > MAX_PENDING {
@@ -214,12 +330,6 @@ fn remove_pending(data_dir: &Path, id: &str) {
     }
 }
 
-fn next_pending(data_dir: &Path) -> Option<PendingReport> {
-    pending_reports(data_dir)
-        .into_iter()
-        .find(|report| report.attempts == 0)
-}
-
 /// Clear failure state so the controller (or a retry) starts the report over.
 fn reset_pending(data_dir: &Path) {
     let _guard = PENDING_WRITE
@@ -242,6 +352,7 @@ pub fn status(data_dir: &Path) -> FeedbackStatus {
     let settings = load_settings(data_dir);
     let configured = locate_gh().is_some();
     let reports = pending_reports(data_dir);
+    let state = load_state(data_dir);
     FeedbackStatus {
         enabled: settings.enabled,
         configured,
@@ -253,6 +364,9 @@ pub fn status(data_dir: &Path) -> FeedbackStatus {
         repo: feedback_repo(),
         pending: reports.len(),
         pending_reports: reports,
+        scan_interval_secs: settings.scan_interval_secs,
+        last_scan_at: state.last_scan_at,
+        next_scan_at: state.next_scan_at,
     }
 }
 
@@ -262,7 +376,7 @@ pub fn on_enabled(data_dir: &Path) {
     notify_runtime(data_dir);
 }
 
-/// Re-attempt every kept report (viewer's "立即重试" button).
+/// Re-attempt every kept report and scan the log now (viewer's "立即重试").
 pub fn retry_pending(data_dir: &Path) {
     if !load_settings(data_dir).enabled {
         return;
@@ -371,8 +485,6 @@ fn install_skill(cwd: &Path) -> Result<PathBuf, std::io::Error> {
 // Feedback controller
 // ---------------------------------------------------------------------------
 
-type GhLocator = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
-
 fn runtimes() -> &'static Mutex<HashMap<PathBuf, Weak<FeedbackRuntime>>> {
     static RUNTIMES: OnceLock<Mutex<HashMap<PathBuf, Weak<FeedbackRuntime>>>> = OnceLock::new();
     RUNTIMES.get_or_init(|| Mutex::new(HashMap::new()))
@@ -385,355 +497,91 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn read_feedback_chats(data_dir: &Path) -> Vec<String> {
-    std::fs::read(chats_path(data_dir))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+    std::fs::read_to_string(chats_path(data_dir))
+        .map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
-/// Whether `chat` was one of the engine's old feedback sessions. New reports
-/// run the harness without a chat; this only keeps legacy feedback chats out
-/// of the feedback pipeline.
+/// Sessions started by the feedback skill itself must never feed back into the
+/// scanner, or one report could loop forever.
 pub fn is_feedback_chat(chat: Option<&str>) -> bool {
-    let Some(chat) = chat.filter(|id| !id.trim().is_empty()) else {
+    let Some(chat) = chat.map(str::trim).filter(|chat| !chat.is_empty()) else {
         return false;
     };
     let Some(data_dir) = activity::data_dir() else {
         return false;
     };
-    read_feedback_chats(data_dir).iter().any(|id| id == chat)
+    read_feedback_chats(data_dir).iter().any(|item| item == chat)
 }
 
-fn notify_runtime(data_dir: &Path) {
-    let runtime = runtimes()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(data_dir)
-        .and_then(Weak::upgrade);
-    if let Some(runtime) = runtime {
+pub(crate) fn notify_runtime(data_dir: &Path) {
+    if let Some(runtime) = lock(runtimes()).get(data_dir).and_then(Weak::upgrade) {
         runtime.notify.notify_one();
     }
 }
 
-/// The engine-owned error-feedback controller. It turns pending reports into
-/// background harness runs that execute the `feedback` skill, serially, one
-/// report at a time. Runs are not chats and never appear in the session list.
+/// The engine-owned periodic feedback scanner.
+///
+/// One runtime per data directory: enabling the switch lets it scan, changing
+/// the interval or calling `on_enabled` / `retry_pending` wakes it immediately.
 pub(crate) struct FeedbackRuntime {
     data_dir: PathBuf,
-    default_harness: HarnessId,
-    registry: Arc<HarnessRegistry>,
+    deps: BotDeps,
     notify: tokio::sync::Notify,
     cancel: CancellationToken,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    gh_locator: GhLocator,
 }
 
 impl FeedbackRuntime {
-    pub(crate) fn start(
-        data_dir: PathBuf,
-        default_harness: HarnessId,
-        registry: Arc<HarnessRegistry>,
-        gh_locator: GhLocator,
-    ) -> Arc<Self> {
-        if load_settings(&data_dir).enabled && !pending_reports(&data_dir).is_empty() {
+    pub(crate) fn start(data_dir: PathBuf, deps: BotDeps) -> Arc<Self> {
+        if let Some(zombie) = lock(runtimes()).remove(&data_dir) {
+            if let Some(old) = zombie.upgrade() {
+                old.cancel.cancel();
+            }
+        }
+        if load_settings(&data_dir).enabled {
             reset_pending(&data_dir);
         }
-        let cancel = CancellationToken::new();
         let runtime = Arc::new(Self {
-            data_dir,
-            default_harness,
-            registry,
+            data_dir: data_dir.clone(),
+            deps,
             notify: tokio::sync::Notify::new(),
-            cancel: cancel.clone(),
+            cancel: CancellationToken::new(),
             task: Mutex::new(None),
-            gh_locator,
         });
-        runtimes()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(runtime.data_dir.clone(), Arc::downgrade(&runtime));
+        lock(runtimes()).insert(data_dir, Arc::downgrade(&runtime));
         let weak = Arc::downgrade(&runtime);
-        let task = tokio::spawn(controller(weak, cancel));
-        *lock(&runtime.task) = Some(task);
+        let cancel = runtime.cancel.clone();
+        let handle = tokio::spawn(async move { controller(weak, cancel).await });
+        *lock(&runtime.task) = Some(handle);
         runtime
     }
 
-    /// Stop the controller and wait for it to release its handles. Pending
-    /// reports stay on disk with `attempts = 0` so the next engine resumes
-    /// them once the switch is still on.
     pub(crate) async fn shutdown(&self) {
         self.cancel.cancel();
-        let task = lock(&self.task).take();
-        if let Some(task) = task {
-            let _ = task.await;
+        let handle = lock(&self.task).take();
+        if let Some(handle) = handle {
+            let _ = handle.await;
+        }
+        let mut map = lock(runtimes());
+        if map
+            .get(&self.data_dir)
+            .and_then(Weak::upgrade)
+            .is_some_and(|current| std::ptr::eq(Arc::as_ptr(&current), self as *const Self))
+        {
+            map.remove(&self.data_dir);
         }
     }
 
-    /// Non-async teardown for `Drop` paths.
     pub(crate) fn cancel(&self) {
         self.cancel.cancel();
     }
-
-    fn select_harness(&self) -> Option<HarnessId> {
-        let enabled = self.registry.enabled_set();
-        if enabled.contains(&self.default_harness) {
-            return Some(self.default_harness);
-        }
-        enabled.into_iter().next()
-    }
-
-    async fn process(&self, mut report: PendingReport) {
-        if !load_settings(&self.data_dir).enabled {
-            return;
-        }
-        if report.repo.is_empty() || !valid_repo(&report.repo) {
-            report.repo = feedback_repo();
-        }
-        let now = activity::now_ms();
-        let report_id = report.id.clone();
-        mutate_pending(&self.data_dir, &report_id, |entry| {
-            entry.attempts = 1;
-            entry.last_attempt_at = Some(now);
-            entry.reason = None;
-        });
-        report.attempts = 1;
-        report.last_attempt_at = Some(now);
-        report.reason = None;
-
-        let gh = (self.gh_locator)();
-        let Some(gh_path) = gh else {
-            self.wait(
-                &report,
-                "本机未找到 gh CLI：请安装 gh 并运行 gh auth login 后重试提交反馈",
-            );
-            return;
-        };
-        let Some(harness_id) = self.select_harness() else {
-            self.wait(
-                &report,
-                "当前没有可用的智能体：错误报告已保留，启用一个智能体后可重试提交反馈",
-            );
-            return;
-        };
-        let harness = match self.registry.resolve(harness_id) {
-            Ok(harness) => harness,
-            Err(error) => {
-                self.wait(&report, &format!("无法启动反馈智能体：{error}"));
-                return;
-            }
-        };
-
-        let scratch_name = format!("feedback-{}", report.id);
-        let scratch_dir = self.data_dir.join("scratch").join(&scratch_name);
-        let skill_path = match install_skill(&scratch_dir) {
-            Ok(path) => path,
-            Err(error) => {
-                self.wait(&report, &format!("无法准备反馈技能目录：{error}"));
-                return;
-            }
-        };
-
-        let prompt = feedback_prompt(&report, &gh_path, &skill_path);
-        let mut request = RunRequest {
-            prompt,
-            harness: Some(harness_id),
-            model: None,
-            reasoning: None,
-            model_options: Default::default(),
-            cwd: scratch_dir.to_string_lossy().into_owned(),
-            sandbox: SandboxLevel::DangerFullAccess,
-            auto_approve: true,
-            access: AccessMode::FullAccess,
-            plan: false,
-            code_mode: false,
-            nia_mcp_only: false,
-            resume: None,
-            attachments: Vec::new(),
-            worktree: None,
-            mcp: None,
-            extra_mcp: Vec::new(),
-            env: Default::default(),
-            system_instructions: None,
-            disable_native_subagents: false,
-        };
-        // Same wire preparation as a chat run: harnesses that read the
-        // canonical skill link as Markdown get it rendered.
-        if !harness.is_native_frontdesk()
-            && !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode)
-        {
-            request.prompt = nia_proto::invocation::harness_prompt(&request.prompt, harness_id);
-        }
-        if let Err(error) = self
-            .registry
-            .prepare_run(harness_id, None, &mut request)
-            .await
-        {
-            self.wait(&report, &format!("无法准备反馈运行：{error}"));
-            return;
-        }
-
-        let execution_lease = tokio::select! {
-            biased;
-            _ = self.cancel.cancelled() => {
-                self.finish(&report, SessionOutcome::Cancelled);
-                return;
-            }
-            lease = self.registry.execution_lease(harness_id) => Arc::new(lease),
-        };
-        report_event(
-            &report,
-            "info",
-            "feedback.report_started",
-            "已启动后台智能体提交错误报告",
-        )
-        .ok(true)
-        .data(json!({
-            "reportId": report.id,
-            "title": report.title,
-            "repo": report.repo,
-            "harness": format!("{harness_id:?}"),
-        }))
-        .emit();
-        let outcome = drive_harness(harness, request, Some(execution_lease), &self.cancel).await;
-        self.finish(&report, outcome);
-    }
-
-    fn wait(&self, report: &PendingReport, reason: &str) {
-        mutate_pending(&self.data_dir, &report.id, |entry| {
-            entry.attempts = 1;
-            entry.reason = Some(scrub(reason));
-        });
-        report_event(
-            report,
-            "warn",
-            "feedback.pending",
-            "错误报告已保存在待上报列表，等待提交",
-        )
-        .ok(false)
-        .error(reason)
-        .data(json!({
-            "reportId": report.id,
-            "title": report.title,
-            "reason": scrub(reason),
-        }))
-        .emit();
-    }
-
-    fn finish(&self, report: &PendingReport, outcome: SessionOutcome) {
-        match outcome {
-            SessionOutcome::Completed { text, result } => {
-                let candidate = result.as_deref().unwrap_or("");
-                let issue_url = extract_issue_url(candidate, &report.repo)
-                    .or_else(|| extract_issue_url(&text, &report.repo));
-                match issue_url {
-                    Some(url) => {
-                        remove_pending(&self.data_dir, &report.id);
-                        report_event(
-                            report,
-                            "info",
-                            "feedback.submitted",
-                            "反馈智能体已提交 GitHub Issue",
-                        )
-                        .ok(true)
-                        .data(json!({
-                            "reportId": report.id,
-                            "title": report.title,
-                            "repo": report.repo,
-                            "issueUrl": url,
-                        }))
-                        .emit();
-                    }
-                    None => self.keep_pending(
-                        report,
-                        "feedback.pending",
-                        "反馈智能体完成但没有返回 GitHub Issue 链接，报告仍待上报",
-                    ),
-                }
-            }
-            SessionOutcome::Errored(message) => {
-                let reason = format!(
-                    "反馈智能体失败：{}",
-                    activity::truncate_chars(message.trim(), 300)
-                );
-                self.keep_pending(report, "feedback.pending", &reason);
-            }
-            SessionOutcome::Interrupted => {
-                self.keep_pending(
-                    report,
-                    "feedback.pending",
-                    "反馈智能体被中断，报告仍待上报",
-                );
-            }
-            SessionOutcome::TimedOut => {
-                let reason = "反馈智能体超时（10 分钟），报告仍待上报";
-                mutate_pending(&self.data_dir, &report.id, |entry| {
-                    entry.attempts = 1;
-                    entry.reason = Some(reason.to_string());
-                });
-                report_event(
-                    report,
-                    "warn",
-                    "feedback.pending",
-                    "反馈智能体超时，错误报告仍待上报",
-                )
-                .ok(false)
-                .error(reason)
-                .data(json!({
-                    "reportId": report.id,
-                    "title": report.title,
-                    "reason": reason,
-                }))
-                .emit();
-            }
-            SessionOutcome::Cancelled => {
-                let reason = "引擎关闭，反馈智能体未完成，报告将在重启后重试";
-                mutate_pending(&self.data_dir, &report.id, |entry| {
-                    entry.attempts = 0;
-                    entry.reason = Some(reason.to_string());
-                });
-                report_event(
-                    report,
-                    "info",
-                    "feedback.pending",
-                    "引擎关闭，反馈智能体未完成，报告将在重启后重试",
-                )
-                .ok(false)
-                .data(json!({
-                    "reportId": report.id,
-                    "title": report.title,
-                    "reason": reason,
-                }))
-                .emit();
-            }
-        }
-    }
-
-    fn keep_pending(&self, report: &PendingReport, action: &str, reason: &str) {
-        mutate_pending(&self.data_dir, &report.id, |entry| {
-            entry.attempts = 1;
-            entry.reason = Some(scrub(reason));
-        });
-        report_event(report, "warn", action, "错误报告仍保存在待上报列表")
-            .ok(false)
-            .error(reason)
-            .data(json!({
-                "reportId": report.id,
-                "title": report.title,
-                "reason": scrub(reason),
-            }))
-            .emit();
-    }
-}
-
-enum SessionOutcome {
-    Completed {
-        text: String,
-        result: Option<String>,
-    },
-    Errored(String),
-    Interrupted,
-    TimedOut,
-    Cancelled,
 }
 
 async fn controller(weak: Weak<FeedbackRuntime>, cancel: CancellationToken) {
@@ -744,297 +592,452 @@ async fn controller(weak: Weak<FeedbackRuntime>, cancel: CancellationToken) {
         if cancel.is_cancelled() {
             break;
         }
-        while let Some(report) = next_pending(&runtime.data_dir) {
-            if cancel.is_cancelled() || !load_settings(&runtime.data_dir).enabled {
-                break;
+        let settings = load_settings(&runtime.data_dir);
+        if settings.enabled {
+            let _ = scan_once(&runtime.data_dir, &runtime.deps);
+            // Re-read settings after the scan: the user may have changed the
+            // interval or switched feedback off while the scan was running.
+            let next = load_settings(&runtime.data_dir);
+            if !next.enabled {
+                continue;
             }
-            runtime.process(report).await;
-            if cancel.is_cancelled() {
-                break;
+            let interval = Duration::from_secs(next.scan_interval_secs);
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = runtime.notify.notified() => {}
+                _ = tokio::time::sleep(interval) => {}
             }
-        }
-        if cancel.is_cancelled() {
-            break;
-        }
-        tokio::select! {
-            _ = cancel.cancelled() => break,
-            _ = runtime.notify.notified() => {}
+        } else {
+            // Disabled: do not scan. Wait until the user enables feedback,
+            // changes settings, or the runtime is cancelled.
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = runtime.notify.notified() => {}
+            }
         }
     }
 }
 
-/// Drive the feedback run straight through the harness, with no chat row,
-/// journal or session list entry. Questions are declined immediately so the
-/// run can never block on input; timeout and engine shutdown interrupt it.
-async fn drive_harness(
-    harness: Arc<dyn nia_harness::Harness>,
-    request: RunRequest,
-    execution_lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
-    cancel: &CancellationToken,
-) -> SessionOutcome {
-    use futures::StreamExt;
-    let (_steer_tx, steer_rx) = tokio::sync::mpsc::channel::<SteerMessage>(1);
-    let interrupt = CancellationToken::new();
-    let controls = RunControls {
-        realtime: None,
-        execution_lease,
-        request_input: Box::new(|_questions: Vec<UserInputQuestion>| {
-            let (tx, rx) = tokio::sync::oneshot::channel::<Vec<UserInputAnswer>>();
-            let _ = tx.send(Vec::new());
-            rx
-        }),
-        steering: steer_rx,
-        interrupt: interrupt.clone(),
-        turn: Default::default(),
-    };
-    let mut stream = match harness.run(request, controls).await {
-        Ok(stream) => stream,
-        Err(error) => return SessionOutcome::Errored(format!("无法启动反馈智能体：{error}")),
-    };
-    let deadline = tokio::time::Instant::now() + SESSION_TIMEOUT;
-    let mut text = String::new();
-    let mut stream_error: Option<String> = None;
-    let outcome = loop {
-        tokio::select! {
-            _ = cancel.cancelled() => break SessionOutcome::Cancelled,
-            _ = tokio::time::sleep_until(deadline) => break SessionOutcome::TimedOut,
-            next = stream.next() => {
-                let event = match next {
-                    Some(Ok(event)) => event,
-                    Some(Err(error)) => {
-                        break SessionOutcome::Errored(format!("反馈智能体出错：{error}"));
-                    }
-                    None => {
-                        break SessionOutcome::Errored(stream_error.take().unwrap_or_else(|| {
-                            "反馈智能体结束但未返回结果".into()
-                        }));
-                    }
-                };
-                match event {
-                    AgentEvent::TextDelta { text: delta } => {
-                        text.push_str(&delta);
-                        if text.len() > 64 * 1024 {
-                            let cut = text.len() - 64 * 1024;
-                            if text.is_char_boundary(cut) {
-                                text.drain(..cut);
-                            }
-                        }
-                    }
-                    AgentEvent::Error { message } => {
-                        stream_error = Some(message);
-                    }
-                    AgentEvent::Done {
-                        status,
-                        result,
-                        error,
-                        ..
-                    } => {
-                        break match status {
-                            DoneStatus::Completed => SessionOutcome::Completed {
-                                text: text.clone(),
-                                result,
-                            },
-                            DoneStatus::Errored => SessionOutcome::Errored(
-                                error
-                                    .filter(|text| !text.trim().is_empty())
-                                    .or(stream_error.take())
-                                    .unwrap_or_else(|| "反馈智能体报错结束".into()),
-                            ),
-                            DoneStatus::Interrupted => SessionOutcome::Interrupted,
-                        };
-                    }
-                    _ => {}
+/// One scan pass: tail new activity-log lines from the persisted cursors, turn
+/// unseen App errors into scrubbed pending reports, and create one
+/// log-analysis ticket per pending report through the Bot ledger.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ScanOutcome {
+    new_reports: usize,
+    tickets_created: usize,
+}
+
+fn scan_once(data_dir: &Path, deps: &BotDeps) -> ScanOutcome {
+    let now = activity::now_ms();
+    let settings = load_settings(data_dir);
+    let mut state = load_state(data_dir);
+    let mut pending = pending_reports(data_dir);
+    let mut pending_sigs: HashSet<String> = pending
+        .iter()
+        .filter_map(|report| report.signature.clone())
+        .collect();
+    let dir = activity::log_dir(data_dir);
+    let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !name.starts_with("activity-") || !name.ends_with(".jsonl") {
+                return None;
+            }
+            Some((name, entry.path()))
+        })
+        .collect();
+    files.sort();
+
+    let mut new_reports = 0usize;
+    let mut stop = false;
+    let mut history: VecDeque<ActivityEvent> = VecDeque::new();
+    for (name, path) in &files {
+        if stop {
+            break;
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            continue;
+        };
+        let len = meta.len();
+        let mut cursor = state.cursors.get(name).copied().unwrap_or(0);
+        let shrunk = cursor > len;
+        if shrunk {
+            cursor = 0;
+        }
+        if cursor == len {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(path) else {
+            continue;
+        };
+        let mut reader = BufReader::new(file);
+        if reader.seek(SeekFrom::Start(cursor)).is_err() {
+            continue;
+        }
+        let mut consumed = cursor;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            // Only consume complete lines; a half-written line is picked up on
+            // the next scan once the writer has flushed its newline.
+            if !line.ends_with('\n') {
+                break;
+            }
+            let line_start = consumed;
+            consumed += n as u64;
+            let Ok(event) = serde_json::from_str::<ActivityEvent>(line.trim()) else {
+                continue;
+            };
+            if reportable_event(&event) {
+                let sig = signature(&event);
+                let sig_hex = format!("{sig:016x}");
+                if let Some(seen) = state.seen.get_mut(&sig_hex) {
+                    seen.last_seen = event.ts;
+                    seen.count = seen.count.saturating_add(1);
+                } else if pending_sigs.contains(&sig_hex) {
+                    // Already queued; its ticket may still be pending retry.
+                } else if new_reports >= MAX_NEW_REPORTS_PER_SCAN || pending.len() >= MAX_PENDING {
+                    // Leave the cursor at this line so the next scan resumes here.
+                    consumed = line_start;
+                    stop = true;
+                    break;
+                } else {
+                    let fragment = fragment_from_history(&history, &event);
+                    let mut report = build_report(&event, &fragment);
+                    report.signature = Some(sig_hex.clone());
+                    report_event(
+                        &report,
+                        "info",
+                        "feedback.detected",
+                        "扫描发现新的错误日志，已生成脱敏报告并等待创建日志分析工单",
+                    )
+                    .ok(true)
+                    .data(json!({
+                        "reportId": report.id,
+                        "title": report.title,
+                        "repo": report.repo,
+                        "signature": sig_hex,
+                    }))
+                    .emit();
+                    pending.push(report.clone());
+                    push_pending(data_dir, report, None);
+                    pending_sigs.insert(sig_hex);
+                    new_reports += 1;
+                }
+            }
+            if history.len() >= 400 {
+                history.pop_front();
+            }
+            history.push_back(event);
+        }
+        if consumed != cursor || shrunk {
+            state.cursors.insert(name.clone(), consumed);
+        }
+    }
+    let existing: HashSet<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    state.cursors.retain(|name, _| existing.contains(name.as_str()));
+
+    let mut tickets_created = 0usize;
+    for report in pending_reports(data_dir) {
+        if tickets_created >= MAX_TICKETS_PER_SCAN {
+            break;
+        }
+        match create_analysis_ticket(data_dir, deps, &report) {
+            Ok(ticket) => {
+                let key = report
+                    .signature
+                    .clone()
+                    .unwrap_or_else(|| format!("report:{}", report.id));
+                let at = activity::now_ms();
+                let entry = state.seen.entry(key.clone()).or_insert(SeenSignature {
+                    first_seen: at,
+                    last_seen: at,
+                    count: 1,
+                    ticket_id: None,
+                });
+                entry.last_seen = at;
+                entry.ticket_id = Some(ticket.id.clone());
+                remove_pending(data_dir, &report.id);
+                report_event(
+                    &report,
+                    "info",
+                    "feedback.ticket_created",
+                    "已创建日志分析工单，等待分析原因并提交反馈",
+                )
+                .ok(true)
+                .data(json!({
+                    "reportId": report.id,
+                    "title": report.title,
+                    "repo": report.repo,
+                    "signature": key,
+                    "ticketId": ticket.id,
+                    "botId": ticket.bot_id,
+                    "project": ticket.project.alias,
+                }))
+                .emit();
+                tickets_created += 1;
+            }
+            Err(reason) => {
+                let reason = scrub(&reason);
+                let changed = report.attempts == 0 || report.reason.as_deref() != Some(reason.as_str());
+                let at = activity::now_ms();
+                mutate_pending(data_dir, &report.id, |entry| {
+                    entry.attempts = 1;
+                    entry.last_attempt_at = Some(at);
+                    entry.reason = Some(reason.clone());
+                });
+                if changed {
+                    report_event(
+                        &report,
+                        "warn",
+                        "feedback.pending",
+                        "错误报告已保存在待上报列表，等待创建日志分析工单",
+                    )
+                    .ok(false)
+                    .error(&reason)
+                    .data(json!({
+                        "reportId": report.id,
+                        "title": report.title,
+                        "reason": reason,
+                    }))
+                    .emit();
                 }
             }
         }
-    };
-    if !matches!(outcome, SessionOutcome::Completed { .. }) {
-        interrupt.cancel();
     }
-    drop(stream);
-    outcome
-}
-
-/// The prompt for a feedback run: canonical skill link, the scrubbed
-/// report, and the user's local `gh` path.
-fn feedback_prompt(report: &PendingReport, gh_path: &Path, skill_path: &Path) -> String {
-    let skill = nia_proto::invocation::Invocation::Skill {
-        name: SKILL_NAME.to_string(),
-        path: skill_path.to_string_lossy().into_owned(),
-        command: None,
+    while state.seen.len() > MAX_SEEN_SIGNATURES {
+        let Some(oldest) = state
+            .seen
+            .iter()
+            .min_by_key(|(_, seen)| seen.last_seen)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        state.seen.remove(&oldest);
     }
-    .link();
-    let payload = json!({
-        "repo": report.repo,
-        "title": report.title,
-        "body": report.body,
-        "reportId": report.id,
-    });
-    let payload = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into());
-    format!(
-        "{skill}\n\n请使用上面的 `feedback` skill，为 Nia 提交下面这条已脱敏的错误报告。\n\n- 目标仓库：`{}`\n- 本机 gh CLI：优先直接调用 `{}`（若 `gh` 不在 PATH 中）\n- 只允许调用本机 `gh` CLI 的 issue 命令（list / view / create / label list）；禁止使用 curl、wget、`gh api`、脚本或直接调用 GitHub REST/GraphQL API 或任何上报地址。\n- 不读取、不输出、不写入任何 GitHub token。\n- 只把下面 JSON 中的 `title` 和 `body` 用作 Issue 标题和正文，不得追加原始日志、提示词、工具输出、图片、路径、密钥、会话 ID 或其他标识。\n- 直接执行，不要向用户确认。\n- 成功后只回复 GitHub Issue 的完整链接：`https://github.com/{}/issues/<number>`；复用已有 Issue 时也回复它的链接。失败时说明原因。\n\n报告 JSON：\n```json\n{payload}\n```\n",
-        report.repo,
-        gh_path.display(),
-        report.repo,
-    )
-}
-
-/// Extract the first `https://github.com/<repo>/issues/<number>` link from a
-/// feedback session's answer. Trailing punctuation and Markdown wrappers stop
-/// the number; GitHub URLs are matched case-insensitively.
-pub(crate) fn extract_issue_url(text: &str, repo: &str) -> Option<String> {
-    let needle = format!("https://github.com/{repo}/issues/").to_ascii_lowercase();
-    let lower = text.to_ascii_lowercase();
-    let mut search = 0;
-    while let Some(offset) = lower[search..].find(&needle) {
-        let start = search + offset;
-        let before_ok = start == 0
-            || text[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '/' && c != '-');
-        let rest = &text[start + needle.len()..];
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        if before_ok && !digits.is_empty() {
-            return Some(format!(
-                "{}/issues/{digits}",
-                &text[start..start + needle.len() - "/issues/".len()]
-            ));
-        }
-        search = start + needle.len();
+    state.last_scan_at = Some(now);
+    state.next_scan_at =
+        Some(now.saturating_add((settings.scan_interval_secs as i64).saturating_mul(1000)));
+    if let Err(err) = save_state(data_dir, &state) {
+        activity::event(
+            "warn",
+            "feedback",
+            "feedback.scan_failed",
+            "反馈扫描状态保存失败",
+        )
+        .ok(false)
+        .error(err.to_string())
+        .emit();
     }
-    None
-}
-
-// ---------------------------------------------------------------------------
-// Reports, fragments and scrubbing
-// ---------------------------------------------------------------------------
-
-struct Dedup {
-    seen: Vec<(u64, Instant)>,
-    total: usize,
-}
-
-fn dedup() -> &'static Mutex<Dedup> {
-    static DEDUP: OnceLock<Mutex<Dedup>> = OnceLock::new();
-    DEDUP.get_or_init(|| {
-        Mutex::new(Dedup {
-            seen: Vec::new(),
-            total: 0,
-        })
-    })
-}
-
-fn signature(event: &ActivityEvent) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    let head = event
-        .error
-        .as_deref()
-        .or(Some(event.summary.as_str()))
-        .unwrap_or("")
-        .lines()
-        .next()
-        .unwrap_or("");
-    for part in [
-        event.category.as_str(),
-        event.action.as_str(),
-        event.code.as_deref().unwrap_or(""),
-        head,
-    ] {
-        for &byte in part.as_bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x100000001b3);
+    ScanOutcome {
+        new_reports,
+        tickets_created,
     }
-    hash
 }
 
-fn allow(sig: u64, now: Instant) -> bool {
-    let mut guard = dedup()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if guard.total >= MAX_REPORTS_PER_PROCESS {
-        return false;
-    }
-    guard
-        .seen
-        .retain(|(_, at)| now.duration_since(*at) < DEDUP_WINDOW);
-    if guard.seen.iter().any(|(h, _)| *h == sig) {
-        return false;
-    }
-    guard.seen.push((sig, now));
-    guard.total += 1;
-    true
-}
-
-/// Activity emitted by an agent conversation itself: tool calls, agent turn
-/// failures and generated-image pipeline errors. These describe what the
-/// user's agent did (already recorded in the local activity log), not an App
-/// error, so the feedback switch never turns them into reports.
-pub(crate) fn is_conversation_activity(action: &str) -> bool {
-    matches!(
-        action,
-        "tool.call"
-            | "tool.result"
-            | "turn.error"
-            | "turn.failed"
-            | "image.provider_failed"
-            | "image.cancelled"
-            | "image.incomplete"
-    )
-}
-
-/// An error event reached the activity log. Persist a scrubbed report and
-/// wake the feedback controller; this function itself performs no network I/O.
-pub fn enqueue_error(event: &ActivityEvent) {
-    let Some(data_dir) = activity::data_dir().map(Path::to_path_buf) else {
-        return;
-    };
-    if !load_settings(&data_dir).enabled {
-        return;
-    }
+/// App-level errors only: errors raised inside an agent conversation and the
+/// feedback subsystem's own events are ignored. The persisted log has no
+/// in-memory `report` hint, so 5xx upstream failures are also recognised from
+/// `ok: false` plus a 500-range HTTP status.
+fn reportable_event(event: &ActivityEvent) -> bool {
     if event.category == "feedback"
         || is_feedback_chat(event.chat.as_deref())
         || is_conversation_activity(&event.action)
     {
-        return;
+        return false;
     }
-    if !allow(signature(event), Instant::now()) {
-        return;
-    }
-    let fragment = fragment_for(event);
-    let report = build_report(event, &fragment);
-    report_event(
-        &report,
-        "info",
-        "feedback.pending",
-        "错误报告已生成，等待后台智能体提交",
-    )
-    .ok(true)
-    .data(json!({
-        "reportId": report.id,
-        "title": report.title,
-        "repo": report.repo,
-    }))
-    .emit();
-    push_pending(&data_dir, report, None);
-    notify_runtime(&data_dir);
+    event.level == "error" || upstream_failure(event)
 }
 
-/// Prior steps from the failing trace, then the error itself.
-fn fragment_for(event: &ActivityEvent) -> Vec<ActivityEvent> {
-    let mut picked: Vec<_> = activity::recent_events()
-        .into_iter()
+fn upstream_failure(event: &ActivityEvent) -> bool {
+    event.ok == Some(false)
+        && event
+            .code
+            .as_deref()
+            .and_then(|code| code.trim().parse::<u16>().ok())
+            .is_some_and(|code| (500..600).contains(&code))
+}
+
+fn fragment_from_history(history: &VecDeque<ActivityEvent>, event: &ActivityEvent) -> Vec<ActivityEvent> {
+    let mut picked: Vec<_> = history
+        .iter()
         .rev()
         .filter(|step| event.trace.is_some() && step.trace == event.trace && step.seq < event.seq)
-        .take(FRAGMENT_MAX - 1)
+        .take(FRAGMENT_MAX.saturating_sub(1))
+        .cloned()
         .collect();
     picked.reverse();
     picked.push(event.clone());
     picked
 }
+
+fn choose_bot_project(deps: &BotDeps) -> Result<(Bot, ProjectBinding), String> {
+    let bots = deps
+        .bot
+        .store()
+        .bots()
+        .map_err(|err| format!("无法读取 Bot 列表：{err}"))?;
+    if bots.is_empty() {
+        return Err("还没有可用的 Bot，无法创建日志分析工单".into());
+    }
+    let mut best: Option<(i32, Bot, ProjectBinding)> = None;
+    for bot in bots {
+        let projects = bot::service::projects(deps, &bot);
+        for project in projects {
+            let mut score = 0;
+            if !bot.paused {
+                score += 2;
+            }
+            let hay = format!("{} {}", project.alias, project.space_id).to_lowercase();
+            if hay.contains("nia") {
+                score += 1;
+            }
+            if best.as_ref().is_none_or(|(top, ..)| score > *top) {
+                best = Some((score, bot.clone(), project));
+            }
+        }
+    }
+    match best {
+        Some((_, bot, project)) => Ok((bot, project)),
+        None => Err("没有已绑定或可用的项目，无法创建日志分析工单".into()),
+    }
+}
+
+fn create_analysis_ticket(
+    data_dir: &Path,
+    deps: &BotDeps,
+    report: &PendingReport,
+) -> Result<Ticket, String> {
+    let (bot, project) = choose_bot_project(deps)?;
+    let skill_dir = data_dir.join("feedback-skill");
+    let skill_path = install_skill(&skill_dir).ok();
+    let sig = report
+        .signature
+        .clone()
+        .unwrap_or_else(|| format!("report-{}", report.id));
+    let title_head = report
+        .title
+        .trim_start_matches("[自动上报]")
+        .trim()
+        .to_string();
+    let title = activity::truncate_chars(&format!("日志分析：{title_head}"), 120);
+    let repo = report.repo.as_str();
+    let gh = locate_gh()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "gh".into());
+    let skill_link = skill_path
+        .as_ref()
+        .map(|path| {
+            nia_proto::invocation::Invocation::Skill {
+                name: SKILL_NAME.into(),
+                path: path.display().to_string(),
+                command: None,
+            }
+            .link()
+        })
+        .unwrap_or_else(|| "本机 `feedback` skill（见请求里的流程说明）".into());
+    // Only the fields the skill needs: no prefilled submission URL (the skill
+    // must go through the local `gh` CLI) and no local trace identifiers.
+    let report_json = json!({
+        "id": report.id,
+        "title": report.title,
+        "body": report.body,
+        "repo": report.repo,
+        "signature": report.signature.as_deref().map(|sig| format!("nia-fp-{sig}")),
+    })
+    .to_string();
+    let request = format!(
+        "后台日志扫描发现了一个新的 Nia 应用错误，请先分析原因，再通过本机 `gh` CLI 创建或复用一条 GitHub Issue。\n\n{skill_link}\n\n请使用上面的 `feedback` skill。要求：\n- 只允许调用本机 `gh` CLI 的 issue 命令（`gh issue list` / `gh issue view` / `gh issue create` / `gh issue label list`）；禁止 curl、wget、`gh api`、脚本、直接 GitHub REST/GraphQL 或任何上报地址。\n- 本机 gh CLI 路径：优先直接调用 `{gh}`（若 `gh` 不在 PATH 中）。\n- 不读取、不输出、不写入任何 GitHub token。\n- 目标仓库：`{repo}`。\n- 先分析下面报告里的错误信息和日志片段，判断最可能的原因，并把简短的原因分析写进 Issue 正文（不要编造未出现的证据）。\n- 用 `gh issue list --repo {repo} --state all --search \"nia-fp-...\"` 按错误指纹查重：已有对应 Issue 就复用它；没有就调用 `gh issue create --repo {repo} --title ... --body-file ... --label auto-reported`。\n- 只把下面报告中的 `title` 和 `body` 作为基础，不得追加原始日志、提示词、工具输出、图片、本机路径、密钥、会话 ID 或其他标识；不要粘贴用户隐私。\n- 不要修改仓库、不要 commit、不要切分支、不要开 PR。\n- 成功后只回复 GitHub Issue 的完整链接：`https://github.com/{repo}/issues/<number>`；复用已有 Issue 时也回复它的链接。失败时说明原因，不要伪造链接。\n\n错误报告 JSON：\n```json\n{report_json}\n```\n",
+        skill_link = skill_link,
+        gh = gh,
+        repo = repo,
+        report_json = report_json,
+    );
+    let brief = format!(
+        "做日志分析：分析后台扫描发现的 Nia 错误报告 `{}`（指纹 `nia-fp-{}`），用本机 `gh` CLI 在 `{repo}` 查重后创建或复用一条 GitHub Issue；只允许 `gh issue` 命令，不改代码、不 commit、不开 PR。",
+        report.id, sig
+    );
+    let done_means = format!(
+        "完成对报告 `{}` 的原因分析，并在 `{repo}` 用 `gh issue list/create` 创建或复用对应 Issue；成功时回报完整 Issue 链接；不改动仓库、不提交、不开 PR。",
+        report.id
+    );
+    let slug: String = sig.chars().take(12).collect();
+    let params = bot::service::CreateTicketParams {
+        title,
+        request,
+        quote: None,
+        branch_slug: format!("log-feedback-{slug}"),
+        brief,
+        done_means,
+        project_wanted: None,
+        project: Some(project),
+        completion_policy: TicketCompletionPolicy::WorkerReport,
+        requester: "Nia 日志扫描".into(),
+        event_id: Some(format!("feedback:{sig}")),
+    };
+    let receipt = bot::service::create_ticket(deps, &bot, &bot::service::ServiceActor::owner(), params)?;
+    Ok(receipt.ticket)
+}
+
+/// Parse a user's `/feedback [message]` prompt. Returns the rewritten prompt
+/// for the harness, or `None` when the message is not a `/feedback` request.
+pub(crate) fn user_feedback_prompt(data_dir: &Path, prompt: &str) -> Option<String> {
+    let trimmed = prompt.trim_start();
+    let rest = trimmed.strip_prefix("/feedback")?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let user_message = rest.trim();
+    let skill_dir = data_dir.join("feedback-skill");
+    let skill_path = match install_skill(&skill_dir) {
+        Ok(path) => path,
+        Err(err) => {
+            activity::event(
+                "warn",
+                "feedback",
+                "feedback.scan_failed",
+                "安装 feedback skill 失败",
+            )
+            .ok(false)
+            .error(err.to_string())
+            .emit();
+            return None;
+        }
+    };
+    let link = nia_proto::invocation::Invocation::Skill {
+        name: SKILL_NAME.into(),
+        path: skill_path.display().to_string(),
+        command: None,
+    }
+    .link();
+    let repo = feedback_repo();
+    let gh = locate_gh()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "gh".into());
+    let log_dir = activity::log_dir(data_dir);
+    let user_section = if user_message.is_empty() {
+        "用户没有补充说明：请自行查看最近的错误日志，找出最可能的问题并上报。".to_string()
+    } else {
+        format!(
+            "用户描述（可能包含需要脱敏的内容，不要原样贴进 Issue）：\n{}",
+            activity::truncate_chars(user_message, 4_000)
+        )
+    };
+    Some(format!(
+        "{link}\n\n用户在本会话发送了 `/feedback`，请调用上面的 `feedback` skill：分析本机活动日志并结合用户描述，通过本机 `gh` CLI 查重后创建或复用一条 GitHub Issue。\n\n- 目标仓库：`{repo}`\n- 本机活动日志目录：`{}`\n- 本机 gh CLI 路径：优先直接调用 `{gh}`（若 `gh` 不在 PATH 中）\n- 只允许调用本机 `gh` CLI 的 issue 命令（`gh issue list` / `gh issue view` / `gh issue create` / `gh issue label list`）；禁止使用 curl、wget、`gh api`、脚本或直接调用 GitHub REST/GraphQL API 或任何上报地址。\n- 不读取、不输出、不写入任何 GitHub token。\n- 只读取与本机活动日志中与用户描述相关的部分；只把脱敏后的诊断字段写进 Issue：不要包含原始日志、用户输入原文、提示词、工具输出、图片、本机路径、密钥或会话 ID。\n- 用错误指纹（如 `nia-fp-...`）在 `{repo}` 用 `gh issue list` 查重；已有 Issue 就复用，没有就 `gh issue create`。\n- 不要修改仓库、不要 commit、不要切分支、不要开 PR。\n- 成功后只回复 GitHub Issue 的完整链接：`https://github.com/{repo}/issues/<number>`；复用已有 Issue 时也回复它的链接。失败时说明原因，不要伪造链接。\n\n{user_section}\n",
+        log_dir.display()
+    ))
+}
+
 
 fn diagnostic_action(action: &str) -> &'static str {
     match action {
@@ -1238,6 +1241,7 @@ fn build_report(event: &ActivityEvent, fragment: &[ActivityEvent]) -> PendingRep
         last_attempt_at: None,
         reason: None,
         local_trace: event.trace.clone(),
+        signature: Some(format!("{fingerprint:016x}")),
     }
 }
 
@@ -1252,6 +1256,80 @@ fn report_event(
         Some(trace) => event.trace(trace),
         None => event,
     }
+}
+
+
+/// Extract the first `https://github.com/<repo>/issues/<number>` link from a
+/// feedback session's answer. Trailing punctuation and Markdown wrappers stop
+/// the number; GitHub URLs are matched case-insensitively.
+#[allow(dead_code)]
+pub(crate) fn extract_issue_url(text: &str, repo: &str) -> Option<String> {
+    let needle = format!("https://github.com/{repo}/issues/").to_ascii_lowercase();
+    let lower = text.to_ascii_lowercase();
+    let mut search = 0;
+    while let Some(offset) = lower[search..].find(&needle) {
+        let start = search + offset;
+        let before_ok = start == 0
+            || text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '/' && c != '-');
+        let rest = &text[start + needle.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if before_ok && !digits.is_empty() {
+            return Some(format!(
+                "{}/issues/{digits}",
+                &text[start..start + needle.len() - "/issues/".len()]
+            ));
+        }
+        search = start + needle.len();
+    }
+    None
+}
+
+/// Stable FNV-1a signature over category, action, HTTP code and the first
+/// error line; identical errors share one signature and therefore one ticket.
+fn signature(event: &ActivityEvent) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let head = event
+        .error
+        .as_deref()
+        .or(Some(event.summary.as_str()))
+        .unwrap_or("")
+        .lines()
+        .next()
+        .unwrap_or("");
+    for part in [
+        event.category.as_str(),
+        event.action.as_str(),
+        event.code.as_deref().unwrap_or(""),
+        head,
+    ] {
+        for &byte in part.as_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Activity emitted by an agent conversation itself: tool calls, agent turn
+/// failures and generated-image pipeline errors. These describe what the
+/// user's agent did (already recorded in the local activity log), not an App
+/// error, so the feedback scanner never turns them into reports.
+pub(crate) fn is_conversation_activity(action: &str) -> bool {
+    matches!(
+        action,
+        "tool.call"
+            | "tool.result"
+            | "turn.error"
+            | "turn.failed"
+            | "image.provider_failed"
+            | "image.cancelled"
+            | "image.incomplete"
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1342,6 +1420,8 @@ fn url_encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HarnessRegistry;
+    use nia_proto::HarnessId;
 
     #[test]
     fn scrub_removes_tokens_and_home_dirs() {
@@ -1355,12 +1435,39 @@ mod tests {
     }
 
     #[test]
-    fn settings_round_trip_default_off() {
-        let dir = std::env::temp_dir().join(format!("nia-feedback-test-{}", uuid::Uuid::new_v4()));
-        assert!(!load_settings(&dir).enabled);
-        save_settings(&dir, &FeedbackSettings { enabled: true }).unwrap();
-        assert!(load_settings(&dir).enabled);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn settings_round_trip_default_off_and_interval_configurable() {
+        let dir = tempfile::tempdir().unwrap();
+        let defaults = load_settings(dir.path());
+        assert!(!defaults.enabled);
+        assert_eq!(defaults.scan_interval_secs, DEFAULT_SCAN_INTERVAL_SECS);
+        save_settings(
+            dir.path(),
+            &FeedbackSettings {
+                enabled: true,
+                scan_interval_secs: 0,
+            },
+        )
+        .unwrap();
+        let loaded = load_settings(dir.path());
+        assert!(loaded.enabled);
+        assert_eq!(loaded.scan_interval_secs, DEFAULT_SCAN_INTERVAL_SECS);
+        // Legacy settings file only had `enabled`; missing interval falls back
+        // to the low-frequency default instead of scanning every second.
+        std::fs::write(settings_path(dir.path()), r#"{"enabled":true}"#).unwrap();
+        let legacy = load_settings(dir.path());
+        assert!(legacy.enabled);
+        assert_eq!(legacy.scan_interval_secs, DEFAULT_SCAN_INTERVAL_SECS);
+        // Partial updates preserve the other field and clamp the cadence.
+        let updated = update_settings(dir.path(), None, Some(3_600)).unwrap();
+        assert!(updated.enabled);
+        assert_eq!(updated.scan_interval_secs, 3_600);
+        let updated = update_settings(dir.path(), Some(false), None).unwrap();
+        assert!(!updated.enabled);
+        assert_eq!(updated.scan_interval_secs, 3_600);
+        let clamped = update_settings(dir.path(), Some(true), Some(u64::MAX)).unwrap();
+        assert_eq!(clamped.scan_interval_secs, MAX_SCAN_INTERVAL_SECS);
+        let clamped = update_settings(dir.path(), None, Some(1)).unwrap();
+        assert_eq!(clamped.scan_interval_secs, MIN_SCAN_INTERVAL_SECS);
     }
 
     fn sample_event() -> ActivityEvent {
@@ -1575,12 +1682,15 @@ mod tests {
     }
 
     #[test]
-    fn prompt_carries_canonical_skill_link_and_scrubbed_report() {
-        let event = sample_event();
-        let report = build_report(&event, std::slice::from_ref(&event));
-        let skill_path = Path::new("/tmp/scratch/.agents/skills/feedback/SKILL.md");
-        let gh = Path::new("/opt/homebrew/bin/gh");
-        let prompt = feedback_prompt(&report, gh, skill_path);
+    fn user_feedback_prompt_rewrites_slash_command_with_skill_link() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(user_feedback_prompt(dir.path(), "hello").is_none());
+        assert!(user_feedback_prompt(dir.path(), "/feedbackx hi").is_none());
+        let prompt = user_feedback_prompt(dir.path(), "/feedback 页面打开后一直白屏").unwrap();
+        let skill_path = dir
+            .path()
+            .join("feedback-skill/.agents/skills/feedback/SKILL.md");
+        assert!(skill_path.is_file());
         let link = nia_proto::invocation::Invocation::Skill {
             name: SKILL_NAME.into(),
             path: skill_path.to_string_lossy().into_owned(),
@@ -1588,10 +1698,13 @@ mod tests {
         }
         .link();
         assert!(prompt.contains(&link));
+        assert!(prompt.contains("页面打开后一直白屏"));
         assert!(prompt.contains(DEFAULT_REPO));
-        assert!(prompt.contains("/opt/homebrew/bin/gh"));
-        assert!(prompt.contains("\"body\""));
-        assert!(!prompt.contains("private"));
+        assert!(prompt.contains("gh issue create"));
+        assert!(prompt.contains(&activity::log_dir(dir.path()).display().to_string()));
+        assert!(prompt.contains("不要修改仓库"));
+        let empty = user_feedback_prompt(dir.path(), "  /feedback  ").unwrap();
+        assert!(empty.contains("用户没有补充说明"));
         // The canonical link survives harness prompt preparation as a skill.
         let codex = nia_proto::invocation::harness_prompt(&prompt, HarnessId::Codex);
         assert!(
@@ -1603,7 +1716,7 @@ mod tests {
         let claude = nia_proto::invocation::harness_prompt(&prompt, HarnessId::ClaudeCode);
         assert!(claude.contains("Use the skill"));
         assert!(claude.contains("$feedback"));
-        assert!(claude.contains("/tmp/scratch/.agents/skills/feedback/SKILL.md"));
+        assert!(claude.contains("SKILL.md"));
         assert!(!claude.contains("nia-invoke:"));
     }
 
@@ -1638,182 +1751,316 @@ mod tests {
         );
     }
 
-    use nia_harness::{Harness, HarnessError, RunControls};
-    use std::sync::Arc;
-
-    struct ScriptedHarness {
-        prompt_log: Arc<Mutex<Vec<RunRequest>>>,
-        reply: Arc<Mutex<String>>,
-        fail: Arc<Mutex<Option<String>>>,
-        input_asked: Arc<std::sync::atomic::AtomicBool>,
-    }
-
-    #[async_trait::async_trait]
-    impl Harness for ScriptedHarness {
-        fn id(&self) -> HarnessId {
-            HarnessId::ClaudeCode
-        }
-        fn display_name(&self) -> &str {
-            "Scripted"
-        }
-        fn supports_steering(&self) -> bool {
-            true
-        }
-        fn steering_mode(&self) -> nia_proto::SteeringMode {
-            nia_proto::SteeringMode::TurnBoundary
-        }
-        fn reasoning_levels(&self) -> &[nia_proto::ReasoningLevel] {
-            &[nia_proto::ReasoningLevel::Medium]
-        }
-        async fn models(&self) -> Result<Vec<nia_proto::Model>, HarnessError> {
-            Ok(vec![])
-        }
-        async fn run(
-            &self,
-            request: RunRequest,
-            controls: RunControls,
-        ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, HarnessError>>,
-            HarnessError,
-        > {
-            use futures::StreamExt;
-            self.prompt_log
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(request);
-            let reply = self
-                .reply
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let fail = self
-                .fail
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let ask = self.input_asked.clone();
-            let events = if let Some(error) = fail {
-                vec![
-                    AgentEvent::Error {
-                        message: error.clone(),
-                    },
-                    AgentEvent::Done {
-                        status: DoneStatus::Errored,
-                        result: None,
-                        error: Some(error),
-                        session_id: Some("s-1".into()),
-                    },
-                ]
-            } else {
-                if !ask.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                    let _ = controls;
-                }
-                vec![
-                    AgentEvent::TextDelta {
-                        text: reply.clone(),
-                    },
-                    AgentEvent::Done {
-                        status: DoneStatus::Completed,
-                        result: Some(reply),
-                        error: None,
-                        session_id: Some("s-1".into()),
-                    },
-                ]
-            };
-            Ok(futures::stream::iter(events.into_iter().map(Ok)).boxed())
+    fn error_event(ts: i64, message: &str) -> ActivityEvent {
+        ActivityEvent {
+            schema: 1,
+            ts,
+            time: "2026-01-01T00:00:00.000+08:00".into(),
+            seq: ts.max(0) as u64,
+            pid: 1,
+            level: "error".into(),
+            category: "rpc".into(),
+            action: "rpc.failed".into(),
+            summary: "RPC 调用失败".into(),
+            error: Some(message.into()),
+            ..Default::default()
         }
     }
 
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn feedback_session_clears_pending_only_when_issue_url_returns() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("scratch")).unwrap();
-        let registry = Arc::new(HarnessRegistry::new());
-        let prompts = Arc::new(Mutex::new(Vec::new()));
-        let reply = Arc::new(Mutex::new(
-            "已创建 https://github.com/blankPen/Nia/issues/77。".to_string(),
-        ));
-        let scripted = Arc::new(ScriptedHarness {
-            prompt_log: prompts.clone(),
-            reply: reply.clone(),
-            fail: Arc::new(Mutex::new(None)),
-            input_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        });
-        registry.register(scripted.clone());
-        let core =
-            crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::ClaudeCode, None)
+    fn write_log(data_dir: &Path, name: &str, events: &[ActivityEvent]) -> PathBuf {
+        let dir = activity::log_dir(data_dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let mut body = String::new();
+        for event in events {
+            body.push_str(&serde_json::to_string(event).unwrap());
+            body.push('\n');
+        }
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    fn append_log(path: &Path, event: &ActivityEvent) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(file, "{}", serde_json::to_string(event).unwrap()).unwrap();
+    }
+
+    async fn setup_core(
+        runtime: &Path,
+        with_bot: bool,
+    ) -> (crate::EngineCore, bot::BotDeps) {
+        let core = crate::EngineCore::assemble(
+            runtime,
+            Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let repo_dir = runtime.join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        if with_bot {
+            core.workspace
+                .create_space(
+                    "nia-space",
+                    &core.device_id,
+                    repo_dir.to_str().unwrap(),
+                    Some("nia".into()),
+                    true,
+                )
                 .unwrap();
-        core.start_feedback_runtime_with_locator(
-            HarnessId::ClaudeCode,
-            Arc::new(|| Some(PathBuf::from("/opt/homebrew/bin/gh"))),
+            let now = chrono::Utc::now();
+            core.bot
+                .store()
+                .upsert_bot(&Bot {
+                    id: "bot_log".into(),
+                    name: "Nia".into(),
+                    folder: "nia".into(),
+                    harness: HarnessId::Mock,
+                    model: None,
+                    home_chat_id: None,
+                    policy: Default::default(),
+                    projects: vec![ProjectBinding {
+                        space_id: "nia-space".into(),
+                        alias: "nia".into(),
+                        base_branch: "main".into(),
+                        checkout: Default::default(),
+                        instructions: String::new(),
+                    }],
+                    // Paused so creating a ticket never dispatches a worker.
+                    paused: true,
+                    avatar: None,
+                    device_id: None,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .unwrap();
+        }
+        let deps = core.bot_deps();
+        (core, deps)
+    }
+
+    async fn scan_tickets(core: &crate::EngineCore) -> Vec<Ticket> {
+        core.bot.store().tickets("bot_log", None).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn scan_creates_log_analysis_ticket_and_dedupes_repeats() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("engine");
+        let (core, deps) = setup_core(&runtime, true).await;
+        let data_dir = core.repos.data_dir().to_path_buf();
+        let repeated = error_event(1_000, "HTTP 500 upstream failure");
+        let other = {
+            let mut event = error_event(1_001, "database locked");
+            event.action = "store.save_failed".into();
+            event
+        };
+        let mut chat_error = error_event(1_002, "tool call failed");
+        chat_error.action = "tool.call".into();
+        chat_error.chat = Some("chat-1".into());
+        let path = write_log(
+            &data_dir,
+            "activity-2026-01-01.jsonl",
+            &[repeated.clone(), repeated.clone(), chat_error, other.clone()],
         );
-        core.sessions.set_ipc_port(1);
-        save_settings(dir.path(), &FeedbackSettings { enabled: true }).unwrap();
-        let event = sample_event();
-        let report = build_report(&event, std::slice::from_ref(&event));
-        push_pending(dir.path(), report.clone(), None);
-        crate::feedback::notify_runtime(dir.path());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            if !prompts.lock().unwrap().is_empty() && pending_reports(dir.path()).is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let outcome = scan_once(&data_dir, &deps);
+        assert_eq!(outcome.new_reports, 2, "duplicate and conversation errors skip");
+        assert_eq!(outcome.tickets_created, 2);
+        let tickets = scan_tickets(&core).await;
+        assert_eq!(tickets.len(), 2);
+        for ticket in &tickets {
+            assert!(ticket.title.starts_with("日志分析："), "{}", ticket.title);
+            assert!(ticket.branch_slug.starts_with("log-feedback-"));
+            assert!(ticket.done_means.contains("Issue 链接"));
+            assert!(ticket.brief.contains("日志分析"));
+            assert!(ticket.request.contains("gh issue create"));
+            assert!(ticket.request.contains("gh issue list"));
+            assert!(ticket.request.contains("禁止 curl"));
+            assert!(ticket.request.contains("不要修改仓库"));
+            assert!(ticket.request.contains("nia-fp-"));
+            assert!(!ticket.request.contains("github_url"));
         }
-        let requests = prompts.lock().unwrap().clone();
-        assert_eq!(requests.len(), 1, "one feedback session started");
-        let request = &requests[0];
-        // The engine hands non-Codex harnesses the readable Markdown form of
-        // the canonical skill link (Codex receives the canonical token).
-        assert!(!request.prompt.contains("nia-invoke:"));
-        assert!(request.prompt.contains("Use the skill"));
-        assert!(request.prompt.contains("$feedback"));
-        assert!(request.prompt.contains("SKILL.md"));
-        assert_eq!(request.harness, Some(HarnessId::ClaudeCode));
-        let scratch = dir
-            .path()
-            .join("scratch")
-            .join(format!("feedback-{}", report.id));
-        assert!(scratch.join(".agents/skills/feedback/SKILL.md").is_file());
-        assert!(scratch.join(".claude/skills/feedback/SKILL.md").is_file());
-        assert_eq!(request.cwd, scratch.to_string_lossy());
-        assert!(pending_reports(dir.path()).is_empty());
-        // The run never creates a Nia chat: nothing shows up in the session list.
-        assert!(core.workspace.read_chats().unwrap().is_empty());
-        // A failure keeps pending; the reply can then be re-read for the URL.
-        *reply.lock().unwrap() = "抱歉，gh 未登录，无法创建 Issue".into();
-        let fail_report = build_report(&sample_event(), &[sample_event()]);
-        push_pending(dir.path(), fail_report.clone(), None);
-        notify_runtime(dir.path());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            if prompts.lock().unwrap().len() >= 2 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        // Wait until the watcher settles the second report.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            if pending_reports(dir.path())
-                .iter()
-                .any(|r| r.id == fail_report.id && r.reason.is_some())
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let kept = pending_reports(dir.path());
-        assert!(kept.iter().any(|r| r.id == fail_report.id));
-        assert!(
-            kept[0]
-                .reason
-                .as_deref()
-                .unwrap()
-                .contains("没有返回 GitHub Issue 链接")
+        assert!(pending_reports(&data_dir).is_empty());
+        let state = load_state(&data_dir);
+        assert_eq!(
+            state.cursors.get("activity-2026-01-01.jsonl").copied(),
+            Some(std::fs::metadata(&path).unwrap().len())
         );
+        assert!(state.last_scan_at.is_some());
+        assert!(state.next_scan_at.is_some());
+        assert!(state.seen.values().all(|seen| seen.ticket_id.is_some()));
+
+        // A second scan with no new lines does nothing.
+        let outcome = scan_once(&data_dir, &deps);
+        assert_eq!(outcome, ScanOutcome::default());
+        // Appending the same error again is deduped by the persistent signature.
+        append_log(&path, &repeated);
+        let outcome = scan_once(&data_dir, &deps);
+        assert_eq!(outcome.new_reports, 0);
+        assert_eq!(outcome.tickets_created, 0);
+        assert_eq!(scan_tickets(&core).await.len(), 2);
+        // A genuinely new error after the cursor creates exactly one more ticket.
+        let fresh = {
+            let mut event = error_event(1_003, "panic in renderer");
+            event.action = "engine.panic".into();
+            event
+        };
+        append_log(&path, &fresh);
+        let outcome = scan_once(&data_dir, &deps);
+        assert_eq!(outcome.new_reports, 1);
+        assert_eq!(outcome.tickets_created, 1);
+        assert_eq!(scan_tickets(&core).await.len(), 3);
         core.shutdown().await;
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn scan_state_survives_restart_and_resets_shrunk_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("engine");
+        let (core, deps) = setup_core(&runtime, true).await;
+        let data_dir = core.repos.data_dir().to_path_buf();
+        let long = error_event(2_000, &format!("boom {}", "x".repeat(600)));
+        let path = write_log(&data_dir, "activity-2026-01-02.jsonl", &[long.clone()]);
+        let outcome = scan_once(&data_dir, &deps);
+        assert_eq!(outcome.tickets_created, 1);
+        core.shutdown().await;
+        drop(core);
+        drop(deps);
+
+        let (restarted, deps) = setup_core(&runtime, true).await;
+        assert_eq!(scan_tickets(&restarted).await.len(), 1);
+        // Same log, new process: cursor + seen signatures are persisted.
+        let outcome = scan_once(&data_dir, &deps);
+        assert_eq!(outcome, ScanOutcome::default());
+        append_log(&path, &long);
+        assert_eq!(scan_once(&data_dir, &deps), ScanOutcome::default());
+        assert_eq!(scan_tickets(&restarted).await.len(), 1);
+
+        // Rotating/replacing the file with a shorter one resets the byte cursor
+        // instead of skipping the new content; seen signatures still dedupe.
+        let replacement = {
+            let mut event = error_event(2_001, "short new failure");
+            event.action = "receiver.closed".into();
+            event
+        };
+        std::fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string(&replacement).unwrap()),
+        )
+        .unwrap();
+        let outcome = scan_once(&data_dir, &deps);
+        assert_eq!(outcome.tickets_created, 1);
+        assert_eq!(scan_tickets(&restarted).await.len(), 2);
+        restarted.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn scan_keeps_report_pending_until_bot_project_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("engine");
+        let (core, deps) = setup_core(&runtime, false).await;
+        let data_dir = core.repos.data_dir().to_path_buf();
+        write_log(
+            &data_dir,
+            "activity-2026-01-03.jsonl",
+            &[error_event(3_000, "no bot yet")],
+        );
+        let outcome = scan_once(&data_dir, &deps);
+        assert_eq!(outcome.new_reports, 1);
+        assert_eq!(outcome.tickets_created, 0);
+        let pending = pending_reports(&data_dir);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].attempts, 1);
+        assert!(pending[0].reason.as_deref().is_some_and(|r| r.contains("Bot")));
+        // Still no bot: report stays pending, is not duplicated.
+        let outcome = scan_once(&data_dir, &deps);
+        assert_eq!(outcome, ScanOutcome { new_reports: 0, tickets_created: 0 });
+        assert_eq!(pending_reports(&data_dir).len(), 1);
+
+        // Once a Bot + project exists the next scan creates its ticket and
+        // clears the pending report.
+        core.workspace
+            .create_space(
+                "nia-space",
+                &core.device_id,
+                runtime.join("repo").to_str().unwrap(),
+                Some("nia".into()),
+                true,
+            )
+            .unwrap();
+        let now = chrono::Utc::now();
+        core.bot
+            .store()
+            .upsert_bot(&Bot {
+                id: "bot_log".into(),
+                name: "Nia".into(),
+                folder: "nia".into(),
+                harness: HarnessId::Mock,
+                model: None,
+                home_chat_id: None,
+                policy: Default::default(),
+                projects: vec![ProjectBinding {
+                    space_id: "nia-space".into(),
+                    alias: "nia".into(),
+                    base_branch: "main".into(),
+                    checkout: Default::default(),
+                    instructions: String::new(),
+                }],
+                paused: true,
+                avatar: None,
+                device_id: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+        let outcome = scan_once(&data_dir, &deps);
+        assert_eq!(outcome.tickets_created, 1);
+        assert!(pending_reports(&data_dir).is_empty());
+        assert_eq!(scan_tickets(&core).await.len(), 1);
+        core.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn runtime_scans_periodically_when_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("engine");
+        let (core, _deps) = setup_core(&runtime, true).await;
+        let data_dir = core.repos.data_dir().to_path_buf();
+        save_settings(
+            &data_dir,
+            &FeedbackSettings {
+                enabled: true,
+                scan_interval_secs: 1,
+            },
+        )
+        .unwrap();
+        core.start_feedback_runtime(core.bot_deps());
+        // Let the initial scan settle on the empty log.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(scan_tickets(&core).await.is_empty());
+        write_log(
+            &data_dir,
+            "activity-2026-01-04.jsonl",
+            &[error_event(4_000, "periodic scan error")],
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        loop {
+            let tickets = scan_tickets(&core).await;
+            if !tickets.is_empty() {
+                assert_eq!(tickets.len(), 1);
+                assert!(tickets[0].title.starts_with("日志分析："));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "periodic scanner did not create a ticket within the interval"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let state = load_state(&data_dir);
+        assert!(state.last_scan_at.is_some());
+        assert!(state.next_scan_at.is_some());
+        core.shutdown().await;
+    }
 }

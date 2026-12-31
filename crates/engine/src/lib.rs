@@ -432,6 +432,7 @@ impl EngineCore {
             sessions.clone(),
         ));
         sessions.set_scratch_root(repos.scratch_root());
+        sessions.set_data_dir(repos.data_dir().to_path_buf());
         doc_host.set_repos(repos.clone());
         let change_requests = CheckoutChangeRequests::start(repos.clone(), &device_id);
         let workspace_files = WorkspaceFiles::new(repos.clone(), workspace.clone(), device_id.clone());
@@ -658,26 +659,24 @@ impl EngineCore {
         self.workspace_scope
     }
 
-    /// Start the error-feedback controller once the runtime is assembled.
-    pub(crate) fn start_feedback_runtime(&self, default_harness: HarnessId) {
-        self.start_feedback_runtime_with_locator(
-            default_harness,
-            std::sync::Arc::new(feedback::locate_gh),
-        );
+    /// Start the periodic error-feedback scanner once the runtime is assembled.
+    pub(crate) fn start_feedback_runtime(&self, deps: bot::BotDeps) {
+        let runtime = feedback::FeedbackRuntime::start(self.repos.data_dir().to_path_buf(), deps);
+        let _ = self.feedback_runtime.set(runtime);
     }
 
-    pub(crate) fn start_feedback_runtime_with_locator(
-        &self,
-        default_harness: HarnessId,
-        gh_locator: std::sync::Arc<dyn Fn() -> Option<std::path::PathBuf> + Send + Sync>,
-    ) {
-        let runtime = feedback::FeedbackRuntime::start(
-            self.repos.data_dir().to_path_buf(),
-            default_harness,
-            self.registry.clone(),
-            gh_locator,
-        );
-        let _ = self.feedback_runtime.set(runtime);
+    /// The Bot dependencies this core was assembled with, for tests and
+    /// engine-owned components that need to drive the Bot ledger.
+    pub(crate) fn bot_deps(&self) -> bot::BotDeps {
+        bot::BotDeps {
+            bot: self.bot.clone(),
+            workspace: self.workspace.clone(),
+            repos: self.repos.clone(),
+            doc_host: self.doc_host.clone(),
+            sessions: self.sessions.clone(),
+            channels: std::sync::Arc::new(bot::channel_host::from_env()),
+            change_requests: self.change_requests.clone(),
+        }
     }
 
     /// When an update may restart this engine: never under a live run, an open
@@ -1400,7 +1399,7 @@ impl Engine {
             core.set_updater_wake(wake);
         }
         core.set_updater(updater);
-        core.start_feedback_runtime(config.default_harness);
+        core.start_feedback_runtime(core.bot_deps());
         tracing::info!(device_id = %core.device_id, "engine core assembled");
         // Managed ACP adapters install in the background at boot (agents
         // whose CLI is present but whose adapter isn't yet), so a first chat
