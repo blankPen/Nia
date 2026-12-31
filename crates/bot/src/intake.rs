@@ -52,7 +52,6 @@ pub struct Incoming {
     pub attachments: Vec<String>,
     /// Projects this principal may name for this request.
     pub projects: Vec<ProjectBinding>,
-    pub grant_revisions: std::collections::BTreeMap<String, u64>,
     pub worker: Option<WorkerTarget>,
 }
 
@@ -392,19 +391,6 @@ impl BotStore {
                 .into_iter()
                 .find(|project| project.space_id == item.proposal.project)
                 .ok_or_else(|| StoreError::Invalid("item project is outside the request's scope".into()))?;
-            if item.proposal.completion_policy == TicketCompletionPolicy::VerifiedPullRequest {
-                let active: Option<u64> = tx.query_row(
-                    "SELECT revision FROM bot_outcome_grants
-                     WHERE bot_id = ?1 AND space_id = ?2 AND base_branch = ?3
-                       AND mode <> 'observe' AND expires_at > ?4",
-                    params![request.incoming.bot_id, project.space_id, project.base_branch,
-                        Utc::now().timestamp()],
-                    |row| row.get(0),
-                ).optional()?;
-                if active != request.incoming.grant_revisions.get(&project.space_id).copied() {
-                    return Err(StoreError::Invalid("项目授权在消息接收后已变化，请重新确认并发起任务".into()));
-                }
-            }
             let new = NewTicket {
                 bot_id: request.incoming.bot_id,
                 title: item.proposal.goal,
@@ -454,8 +440,6 @@ mod tests {
             text: text.into(),
             attachments: vec![],
             projects: vec![project("space_a"), project("space_b")],
-            grant_revisions: ["space_a".to_string(), "space_b".to_string()]
-                .into_iter().map(|id| (id, 1)).collect(),
             worker: None,
         }
     }
@@ -577,44 +561,6 @@ mod tests {
         let worker_request = store.accept_request(&fresh).unwrap();
         store.finish_request_handoff(&worker_request.id, None).unwrap();
         assert!(store.submit_request_plan(&worker_request.id, "改一下", &[proposal("改一下", "改一下")]).is_err());
-    }
-
-    #[test]
-    fn a_verified_plan_cannot_materialize_after_its_grant_is_revoked() {
-        let store = BotStore::open_in_memory().unwrap();
-        let mut incoming = desktop("m7", "开个 PR");
-        incoming.projects[0].checkout = crate::CheckoutMode::Worktree;
-        let bot = crate::Bot {
-            id: "bot_1".into(),
-            name: "Desk".into(),
-            folder: "desk".into(),
-            harness: nia_proto::HarnessId::Mock,
-            model: None,
-            home_chat_id: Some("home".into()),
-            policy: Default::default(),
-            projects: incoming.projects.clone(),
-            paused: false,
-            avatar: None,
-            device_id: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        };
-        store.upsert_bot(&bot).unwrap();
-        let approved = store.set_outcome_grant(0, &nia_proto::bot::OutcomeGrant {
-            bot_id: bot.id, space_id: "space_a".into(), repository: "acme/nia".into(),
-            base_branch: "main".into(), mode: nia_proto::bot::OutcomeAutomation::RepairConflicts,
-            revision: 0, expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
-        }).unwrap();
-        let request = store.accept_request(&incoming).unwrap();
-        store.finish_request_handoff(&request.id, None).unwrap();
-        let mut item = proposal("开 PR", "开个 PR");
-        item.completion_policy = TicketCompletionPolicy::VerifiedPullRequest;
-        let plan = store.submit_request_plan(&request.id, &incoming.text, &[item]).unwrap();
-        store.set_outcome_grant(approved.revision, &nia_proto::bot::OutcomeGrant {
-            mode: nia_proto::bot::OutcomeAutomation::Observe, ..approved.clone()
-        }).unwrap();
-        assert!(store.materialize_request_item(&request.id, &plan[0].item_id, &incoming.text).is_err());
-        assert!(store.tickets(&approved.bot_id, None).unwrap().is_empty());
     }
 
     #[test]

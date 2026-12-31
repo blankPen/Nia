@@ -213,6 +213,9 @@ fn outcome_view(deps: &BotDeps, ticket: &Ticket, view: &TicketView) -> TicketOut
             nia_proto::bot::TicketStatus::Done if ticket.result.as_ref().is_some_and(|result| result.manual_confirmation) => {
                 ("manually-accepted", "人工确认完成", "你接受了当前结果；这不代表 CI 已通过或 PR 已合并。")
             }
+            nia_proto::bot::TicketStatus::Done if ticket.result.as_ref().is_some_and(|result| result.merged) => {
+                ("verified", "已核验并合并", "当前证据满足约定；PR 已自动合并。")
+            }
             nia_proto::bot::TicketStatus::Done => {
                 ("verified", "已核验", "当前证据满足约定；未自动合并。")
             }

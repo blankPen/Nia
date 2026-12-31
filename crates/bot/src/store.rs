@@ -25,7 +25,7 @@ use crate::model::{NewBotTask, NewTicket};
 use crate::state::TransitionError;
 
 mod outcome;
-pub use outcome::TriageClaim;
+pub use outcome::{MergeReviewClaim, MergeReviewRecord, TriageClaim};
 
 mod notices;
 pub use notices::{ChannelHealth, VerifiedNotice};
@@ -270,8 +270,8 @@ impl BotStore {
                 "INSERT INTO bots (id, name, folder, harness, model, home_chat_id,
                      max_concurrent_tickets, access, sandbox, paused,
                      created_at, updated_at, avatar, context_rotate_percent, runtime_json,
-                     report_policy_json, heartbeat_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                     report_policy_json, heartbeat_json, auto_merge_pr)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                  ON CONFLICT(id) DO UPDATE SET
                      name=excluded.name, folder=excluded.folder, harness=excluded.harness,
                      model=excluded.model, home_chat_id=excluded.home_chat_id,
@@ -282,7 +282,8 @@ impl BotStore {
                      context_rotate_percent=excluded.context_rotate_percent,
                      runtime_json=excluded.runtime_json,
                      report_policy_json=excluded.report_policy_json,
-                     heartbeat_json=excluded.heartbeat_json",
+                     heartbeat_json=excluded.heartbeat_json,
+                     auto_merge_pr=excluded.auto_merge_pr",
                 params![
                     bot.id,
                     bot.name,
@@ -304,6 +305,7 @@ impl BotStore {
                         .map_err(|error| StoreError::Invalid(error.to_string()))?,
                     serde_json::to_string(&bot.policy.heartbeat)
                         .map_err(|error| StoreError::Invalid(error.to_string()))?,
+                    bot.policy.auto_merge_pr as i64,
                 ],
             )?;
             for previous in read_bindings(&transaction, &bot.id)? {
@@ -1575,6 +1577,33 @@ impl BotStore {
         )
     }
 
+    /// Complete a verified ticket after the engine itself merged its pull
+    /// request (`gh pr merge --merge` succeeded on the same head/base).
+    pub fn complete_verified_merged_pull_request(
+        &self,
+        expected: &Ticket,
+        result: &TicketResult,
+        revisions: (&str, &str),
+    ) -> Result<Ticket> {
+        use nia_proto::change_request_assessment::valid_head_oid;
+        if !valid_head_oid(revisions.0) || !valid_head_oid(revisions.1)
+            || !result.merged
+            || !result.ci_passed
+            || result.manual_confirmation
+            || expected.result.as_ref().and_then(|result| result.pull_request.as_ref())
+                != result.pull_request.as_ref()
+        {
+            return Err(StoreError::Invalid("invalid merged delivery evidence".into()));
+        }
+        self.complete_ticket_if_current(
+            &expected.id,
+            result,
+            "verified-delivery",
+            Some((expected, revisions)),
+            None,
+        )
+    }
+
     fn complete_ticket_if_current(
         &self,
         ticket_id: &str,
@@ -2407,17 +2436,6 @@ impl BotStore {
         self.claim_outcome_continuation(expected, head, base, owner, lease, outcome::ActionKind::Conflict)
     }
 
-    pub fn claim_check_continuation(
-        &self,
-        expected: &Ticket,
-        head: &str,
-        base: &str,
-        owner: &str,
-        lease: std::time::Duration,
-    ) -> Result<Option<DispatchLease>> {
-        self.claim_outcome_continuation(expected, head, base, owner, lease, outcome::ActionKind::Checks)
-    }
-
     fn claim_outcome_continuation(
         &self, expected: &Ticket, head: &str, base: &str, owner: &str,
         lease: std::time::Duration, kind: outcome::ActionKind,
@@ -2463,20 +2481,18 @@ impl BotStore {
             {
                 return Ok(None);
             }
-            let grant = if let Some((expected, kind)) = verified {
-                if !verified_target_matches(&current, expected) {
+            let kind = if let Some((expected, kind)) = verified {
+                if !verified_target_matches(&current, expected)
+                    || !outcome::auto_merge_enabled(&transaction, &current.bot_id)?
+                {
                     return Ok(None);
                 }
-                let Some(grant) = outcome::authorized_grant(
-                    &transaction, &current, kind.mode(),
-                )? else { return Ok(None) };
                 let (seen, uncertain): (bool, bool) = transaction.query_row(
                     "SELECT COALESCE(MAX(d.event_id = ?2 AND COALESCE(a.goal_revision, 1) = ?3), 0),
                             COALESCE(MAX(a.phase IN ('outcome-unknown', 'delivered-unsettled') OR
                                 (a.phase IS NULL AND d.state IN ('lost', 'failed', 'released'))), 0)
                      FROM ticket_dispatches d LEFT JOIN bot_outcome_actions a USING (attempt_key)
-                     WHERE d.ticket_id = ?1 AND (d.event_id LIKE 'delivery-conflict:%'
-                         OR d.event_id LIKE 'delivery-checks:%')",
+                     WHERE d.ticket_id = ?1 AND d.event_id LIKE 'delivery-conflict:%'",
                     params![ticket_id, event_id, current.goal_revision],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
@@ -2489,7 +2505,7 @@ impl BotStore {
                 if !dispatch_has_room(&transaction, &current)? {
                     return Err(StoreError::DispatchAtCapacity);
                 }
-                Some((grant, kind))
+                Some(kind)
             } else {
                 None
             };
@@ -2526,14 +2542,14 @@ impl BotStore {
                     now.timestamp(),
                 ],
             )?;
-            if let Some((grant, kind)) = grant {
+            if let Some(kind) = kind {
                 transaction.execute(
                     "INSERT INTO bot_outcome_actions (
-                         attempt_key, ticket_id, goal_revision, control_revision, grant_revision,
+                         attempt_key, ticket_id, goal_revision, control_revision,
                          kind, target, downstream_id, phase)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'claimed')",
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'claimed')",
                     params![attempt_key, ticket_id, current.goal_revision, current.control_revision,
-                        grant.revision, enum_text(&kind.mode()), event_id, format!("bot-delivery-action-{attempt_key}")],
+                        kind.label(), event_id, format!("bot-delivery-action-{attempt_key}")],
                 )?;
             }
             if current.status != TicketStatus::Running {
@@ -4491,7 +4507,8 @@ fn prepare_legacy_schema(conn: &Connection) -> Result<()> {
             context_rotate_percent INTEGER NOT NULL DEFAULT 80,
             runtime_json TEXT NOT NULL DEFAULT '{}',
             report_policy_json TEXT NOT NULL DEFAULT '{}',
-            heartbeat_json TEXT NOT NULL DEFAULT '{}'
+            heartbeat_json TEXT NOT NULL DEFAULT '{}',
+            auto_merge_pr INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS project_bindings (
             bot_id TEXT NOT NULL,
@@ -4949,6 +4966,12 @@ fn ensure_bot_policy_extra_columns(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    if !columns.iter().any(|name| name == "auto_merge_pr") {
+        conn.execute(
+            "ALTER TABLE bots ADD COLUMN auto_merge_pr INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -5173,6 +5196,7 @@ fn read_bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
                 .unwrap_or(nia_proto::bot::DEFAULT_CONTEXT_ROTATE_PERCENT),
             report_policy,
             heartbeat,
+            auto_merge_pr: row.get::<_, Option<i64>>("auto_merge_pr")?.unwrap_or(0) != 0,
         },
         projects: Vec::new(),
         paused: row.get::<_, i64>("paused")? != 0,
@@ -5797,17 +5821,8 @@ mod tests {
     fn verified_ticket(store: &BotStore) -> Ticket {
         let mut owner = bot("bot_1", "Verifier");
         owner.home_chat_id = Some("home".into());
+        owner.policy.auto_merge_pr = true;
         store.upsert_bot(&owner).unwrap();
-        let revision = store.outcome_grant(&owner.id, "space_nia").unwrap().map_or(0, |g| g.revision);
-        store.set_outcome_grant(revision, &nia_proto::bot::OutcomeGrant {
-            bot_id: owner.id,
-            space_id: "space_nia".into(),
-            repository: "acme/nia".into(),
-            base_branch: "main".into(),
-            mode: nia_proto::bot::OutcomeAutomation::RepairConflicts,
-            revision: 0,
-            expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
-        }).unwrap();
         let mut new = ticket("Deliver a verified PR");
         new.completion_policy = TicketCompletionPolicy::VerifiedPullRequest;
         let created = store.create_ticket(&new).unwrap();
@@ -6100,28 +6115,22 @@ mod tests {
     }
 
     #[test]
-    fn conflict_and_check_repairs_share_the_budget_after_a_human_retry() {
+    fn conflict_repair_budget_survives_a_human_retry() {
         let store = store();
         let ticket = verified_ticket(&store);
-        let grant = store.outcome_grant(&ticket.bot_id, &ticket.project.space_id).unwrap().unwrap();
-        store.set_outcome_grant(grant.revision, &nia_proto::bot::OutcomeGrant {
-            mode: nia_proto::bot::OutcomeAutomation::RepairBlockers,
-            ..grant
-        }).unwrap();
         let (head, base, next) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
         let duration = std::time::Duration::from_secs(90);
-        let conflict = store.claim_delivery_continuation(&ticket, &head, &base, "engine", duration).unwrap().unwrap();
-        store.end_dispatch(&conflict.attempt_key, DISPATCH_FINISHED).unwrap();
-        let checks = store.claim_check_continuation(&ticket, &next, &base, "engine", duration).unwrap().unwrap();
-        store.end_dispatch(&checks.attempt_key, DISPATCH_FINISHED).unwrap();
+        let first = store.claim_delivery_continuation(&ticket, &head, &base, "engine", duration).unwrap().unwrap();
+        store.end_dispatch(&first.attempt_key, DISPATCH_FINISHED).unwrap();
+        let second = store.claim_delivery_continuation(&ticket, &next, &base, "engine", duration).unwrap().unwrap();
+        store.end_dispatch(&second.attempt_key, DISPATCH_FINISHED).unwrap();
         let current = store.ticket(&ticket.id).unwrap().unwrap();
         let queued = store.retry_current_ticket(&current).unwrap();
         assert_eq!(queued.goal_revision, ticket.goal_revision);
         assert_eq!(store.outcome_attempt_count(&ticket.id, queued.goal_revision).unwrap(), 2);
         bind_verified_fixture(&store, &queued, "replacement");
         let retried = store.ticket(&ticket.id).unwrap().unwrap();
-        assert!(store.claim_check_continuation(&retried, &base, &head, "engine", duration).unwrap().is_none());
-        assert!(store.claim_delivery_continuation(&retried, &base, &head, "engine", duration).unwrap().is_none());
+        assert!(store.claim_delivery_continuation(&retried, &"d".repeat(40), &head, "engine", duration).unwrap().is_none());
     }
 
     #[test]
