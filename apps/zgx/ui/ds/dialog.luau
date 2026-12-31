@@ -98,6 +98,12 @@ local RING = 3
 -- least its scrolling content shows however short the window.
 local MARGIN, MIN_ROOM = 24, 96
 
+-- The panel's own padding (points): the room round its words, its fields
+-- and its buttons. The foot's rule runs past it to the panel's edges.
+local function panel_pad(): number
+	return (ui.theme.get("space.5") :: number?) or 20
+end
+
 -- The window's height in points, followed (a large one where a host gives
 -- none: a headless test lays a dialog out whole).
 local function window_height(): number
@@ -281,8 +287,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 		end
 	end
 	local function room(): number
-		local pad = (ui.theme.get("space.5") :: number?) or 20
-		return math.max(MIN_ROOM, window_height() - 2 * MARGIN - 4 * pad - head_h:get() - foot_h:get())
+		return math.max(MIN_ROOM, window_height() - 2 * MARGIN - 4 * panel_pad() - head_h:get() - foot_h:get())
 	end
 	local function content_height(): number?
 		local h = content_h:get()
@@ -297,7 +302,8 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 		-- gives way and scrolls in a window too short for all of it.)
 		min_h = 0,
 		p = "$space.5",
-		gap = "$space.5",
+		-- (Its words, its fields and its buttons: 16 between each part.)
+		gap = "$space.4",
 		-- (The fade finishes in the first half of the move, so it is solid
 		-- while its scale and rise settle — and the phase's slight
 		-- overshoot reads only in those.)
@@ -375,12 +381,24 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 				},
 			}
 			else nil,
-		ui.row {
+		-- (Its buttons: on a rule that runs edge to edge across the panel,
+		-- as a sheet's foot does. The rule separates what is asked from
+		-- the ways to answer it; the panel's own bottom padding is given
+		-- back by the negative margin so the foot sits on its edge.)
+		if props.aside or props.cancel ~= false or props.confirm
+			then ui.row {
 			on_resize = measured(foot_h),
 			gap = "$space.2",
 			justify = "end",
 			items = "center",
 			shrink = 0,
+			mx = ui.raw(-panel_pad(), "the foot's rule, edge to edge"),
+			mb = ui.raw(-panel_pad(), "the foot's padding to the panel's edge"),
+			px = "$space.5",
+			pt = "$space.4",
+			pb = "$space.4",
+			border_sides = { 1, 0, 0, 0 },
+			border_color = "$border.subtle",
 			if props.aside
 				then ui.div {
 					grow = 1,
@@ -434,7 +452,8 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 					on_click = go,
 				}
 				else nil,
-		},
+		}
+			else nil,
 	})
 end)
 
