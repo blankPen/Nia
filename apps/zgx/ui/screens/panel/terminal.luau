@@ -34,9 +34,17 @@ local M = {}
 -- the press's, in the pane's own points.)
 local SELECTIONS = ui.shared("ds.marks.terminal", {} :: { [string]: any })
 local DEMO = ui.shared("ds.marks.terminal_demo", nil :: any)
+-- (A primary drag over a terminal's native view ended: `{ seq, moved }`,
+-- written by the host (src/terminal.rs) where zgx draws the terminal
+-- itself, as the pane's pointer handlers never hear it there.)
+local DRAG_EVENTS = ui.shared("terminal.drag_select", nil :: any)
 local DRAGS: { [string]: any } = {}
 local LAST_AT: { [string]: any } = {}
+local DRAG_SEEN: { [string]: number } = {}
 local DEMO_APPLIED: { [string]: any } = {}
+-- The pane's padding round the terminal (`$space.2`), where its node starts
+-- in the pane: the terminal's own pointer is from its node's corner.
+local PAD = 8
 
 local function set_selection(tab_id: string, entry: any?)
 	local all = table.clone(SELECTIONS:peek())
@@ -168,7 +176,8 @@ local function menu_entries(term: any, tab: Tab?): { any }
 					return
 				end
 				Marks.reset_draft()
-				local at = LAST_AT[tab.id] or { x = 64, y = 64 }
+				local p = term.pointer
+				local at = if type(p) == "table" then { x = PAD + (p.x or 0), y = PAD + (p.y or 0) } else LAST_AT[tab.id] or { x = 64, y = 64 }
 				set_selection(tab.id, {
 					text = text,
 					x = at.x,
@@ -433,6 +442,58 @@ M.Terminal = ui.component(function(props: Props): Node
 			-- (Its find bar ends with it.)
 			ui.on_cleanup(function()
 				Find.forget(id)
+			end)
+			-- (The same drag over the terminal's native view: the host saw
+			-- it end and says so here; the selection is read through the
+			-- terminal's own copy binding, and the bar stands by where the
+			-- pointer left off. Only the terminal under the pointer answers.)
+			ui.effect(function()
+				local ev = DRAG_EVENTS:get()
+				local seq = if type(ev) == "table" then ev.seq else 0
+				local seen = DRAG_SEEN[id]
+				if seen == nil then
+					DRAG_SEEN[id] = seq
+					return
+				end
+				if seq == seen then
+					return
+				end
+				DRAG_SEEN[id] = seq
+				local p = term.pointer
+				if type(p) ~= "table" then
+					return
+				end
+				local x, y = PAD + (p.x or 0), PAD + (p.y or 0)
+				local cur = SELECTIONS:peek()[id]
+				if cur and in_overlay(cur, x, y, room:peek()) then
+					return
+				end
+				LAST_AT[id] = { x = x, y = y }
+				if ev.moved == false then
+					if cur then
+						set_selection(id, nil)
+						Marks.reset_draft()
+					end
+					return
+				end
+				if type(term.binding) ~= "function" then
+					return
+				end
+				local text = selected_text(term)
+				if not text then
+					return
+				end
+				Marks.reset_draft()
+				local now = tab()
+				set_selection(id, {
+					text = text,
+					x = x,
+					y = y,
+					dx = x,
+					dy = y,
+					mode = "bar",
+					terminal = (now and now.terminal) or id,
+				})
 			end)
 			local function source_for(e: any): any
 				local now = tab() or t
