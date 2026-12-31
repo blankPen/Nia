@@ -19,6 +19,16 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "github_page",
+	title = "The GitHub plugin's pull requests page and another plugin's page",
+	run = function()
+		ui.shared("plugins.pages", {} :: { any }):set({
+			{ plugin = "github", plugin_name = "GitHub", id = "pulls", title = "Pull requests", icon = "pull-request" },
+			{ plugin = "notes", plugin_name = "Notes", id = "home", title = "Notes", icon = "widget" },
+		})
+	end,
+}
+ui.command {
 	id = "tab",
 	title = "A plugin opens a tab in the open session's panel",
 	run = function()
