@@ -372,3 +372,16 @@ test("a failed tool call leaves a visible marker with action, reason and next st
 	expect(tree).never.to_contain("bot_ticket_create")
 	expect(app:error()).to_be(nil)
 end)
+
+test("a scheduled-task result tip is a quiet marker with the task name and trigger time", function()
+	local app = open()
+	app:command("bot_scheduled_result")
+	app:frames(40)
+	local tree = app:tree()
+	expect(tree).to_contain("Scheduled task")
+	expect(tree).to_contain("依赖巡检 · Triggered 2026-12-30 09:00")
+	expect(tree).to_contain("已完成：所有依赖均在最新稳定版。")
+	-- Never the raw notice prefix or a person's bubble.
+	expect(tree).never.to_contain("[定时任务回报]")
+	expect(app:error()).to_be(nil)
+end)

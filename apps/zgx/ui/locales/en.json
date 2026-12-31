@@ -760,6 +760,8 @@
       "ticket_warning": "Channel delivery failed",
       "ticket_heartbeat": "Heartbeat",
       "ticket_heartbeat_at": "Triggered {at}",
+      "ticket_scheduled": "Scheduled task",
+      "ticket_scheduled_at": "Triggered {at}",
       "ticket_notice": "Notice",
       "ticket_tool_failure": "Tool call failed",
       "switched": "Switched from {from} to {to}",
