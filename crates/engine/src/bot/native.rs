@@ -487,18 +487,27 @@ impl NativeToolbox {
 
     fn ticket_create(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
         self.allow(ctx)?;
-        let request = arg_str(args, "request")
-            .ok_or_else(|| ToolOutcome::error("缺少 request：必须逐字引用本轮用户原话"))?;
+        let request = arg_str(args, "request");
         let title = arg_str(args, "title")
             .ok_or_else(|| ToolOutcome::error("title is required"))?;
+        // `request` is optional: the Bot may pass an excerpt or a paraphrase
+        // as a locator (even one that reaches into earlier turns), or omit it
+        // and state its understanding in title/brief/doneMeans. The ticket
+        // always carries this turn's attachment paths for the worker.
+        let request_text = request.unwrap_or(ctx.user_text.as_str());
+        let request_id = self
+            .deps
+            .bot
+            .store()
+            .request_for_message(&self.chat_id, &ctx.message_id)
+            .ok()
+            .flatten()
+            .map(|request| request.id);
         let params = service::CreateTicketParams {
             title: title.to_string(),
-            // The Bot may quote only the words that name the request; the
-            // ticket still carries the full turn including the local
-            // attachment paths, so the worker can open the files. `quote`
-            // stays the fragment for verbatim verification and idempotency.
-            request: crate::doc_host::carry_turn_attachments(request, &ctx.user_text),
-            quote: Some(request.to_string()),
+            request: crate::doc_host::carry_turn_attachments(request_text, &ctx.user_text),
+            quote: request.map(str::to_string),
+            request_id,
             branch_slug: arg_str(args, "branchSlug").unwrap_or_default().to_string(),
             brief: arg_str(args, "brief").unwrap_or_default().to_string(),
             done_means: arg_str(args, "doneMeans").unwrap_or_default().to_string(),

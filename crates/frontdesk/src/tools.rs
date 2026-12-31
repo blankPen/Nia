@@ -60,7 +60,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_REQUEST_PLAN,
-            "首次且唯一一次为当前已接收请求提交结构化条目列表。每个条目写目标、范围、项目、验收条件和逐字原文引用。第一次被接受后，重试只能读回同一条目，不会重新编号。",
+            "首次且唯一一次为当前已接收请求提交结构化条目列表。每个条目写你理解到的目标、范围、项目（别名或 spaceId）、验收条件；sourceRef 是可选的定位线索（原话片段或转述），缺失或不逐字匹配都不阻塞。第一次被接受后，重试只能读回同一条目，不会重新编号。",
             json!({
                 "type": "object",
                 "properties": {
@@ -72,13 +72,13 @@ pub fn bot_tools() -> Vec<ToolSpec> {
                             "properties": {
                                 "goal": { "type": "string" },
                                 "scope": { "type": "string" },
-                                "project": { "type": "string" },
+                                "project": { "type": "string", "description": "项目别名或 spaceId" },
                                 "acceptance": { "type": "string" },
-                                "sourceRef": { "type": "string" },
+                                "sourceRef": { "type": "string", "description": "可选定位线索：用户原话片段（本轮或更早）或 Bot 的转述" },
                                 "branchSlug": { "type": "string" },
                                 "completionPolicy": { "type": "string", "enum": ["worker-report", "verified-pull-request"], "description": "用户要求交付已验证、无需合并的 GitHub PR 时选 verified-pull-request：需要独立工作树和明确验收条件。仅调查、只读或普通执行选 worker-report。" }
                             },
-                            "required": ["goal", "scope", "project", "acceptance", "sourceRef"],
+                            "required": ["goal", "scope", "project", "acceptance"],
                             "additionalProperties": false
                         }
                     }
@@ -99,19 +99,19 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_CREATE,
-            "把用户明确要求的执行任务开成后台 Issue。request 必须逐字引用本轮用户原话（完整原文，保留所有限制和否定）。",
+            "把用户明确要求的执行任务开成后台 Issue。用 title/brief/doneMeans 写清你理解到的需求（包括承接上一轮的指代），request 只是可选定位线索：可以引用本轮或更早的用户原话，也可以写转述，缺省时引擎用本轮用户消息；都会记下本轮消息与 requestId 作为溯源。",
             json!({
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "description": "简短标题" },
-                    "request": { "type": "string", "description": "本轮用户完整原话，逐字复制" },
+                    "request": { "type": "string", "description": "可选定位线索：用户原话片段或转述，不要求逐字" },
                     "project": { "type": "string", "description": "项目别名或 spaceId" },
                     "brief": { "type": "string", "description": "背景与拆解（不含新要求）" },
                     "doneMeans": { "type": "string", "description": "可检查的验收条件" },
                     "branchSlug": { "type": "string", "description": "简短的英文 kebab-case 分支名" },
                     "completionPolicy": { "type": "string", "enum": ["worker-report", "verified-pull-request"], "description": "用户要求交付已验证、无需合并的 GitHub PR 时选 verified-pull-request：用独立工作树，PR 必须非草稿、无冲突，当前提交 CI 通过。不用于合并、发布或仅分析。" }
                 },
-                "required": ["title", "request", "project"]
+                "required": ["title", "project"]
             }),
         ),
         spec(

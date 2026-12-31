@@ -83,9 +83,10 @@ impl ServiceActor {
 #[derive(Debug, Clone, Default)]
 pub struct CreateTicketParams {
     pub title: String,
-    /// 写进 Issue 的请求原文（主会话路径为整段用户原话）。
+    /// 交给 worker 的请求文本：Bot 理解并转述的需求，或用户原话。
+    /// 主会话路径缺省时由引擎补上本轮用户原话。
     pub request: String,
-    /// 用于原话校验与去重的逐字引用；缺省时就是 `request`。
+    /// 可选定位线索（本轮原话引用或 Bot 的转述），用于去重键；不再逐字校验。
     pub quote: Option<String>,
     pub branch_slug: String,
     pub brief: String,
@@ -96,6 +97,8 @@ pub struct CreateTicketParams {
     pub completion_policy: TicketCompletionPolicy,
     pub requester: String,
     pub event_id: Option<String>,
+    /// 本轮接收记录（bot_requests.id），只用于给新工单留可追溯凭据。
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -212,7 +215,7 @@ fn bind_channel_topic(
         .map_err(|error| error.to_string())
 }
 
-/// 创建 Issue：校验授权与原话、解析项目、同一条消息幂等、入账后触发调度。
+/// 创建 Issue：校验本轮授权、解析项目、同一条消息幂等、记下本轮溯源后触发调度。
 pub fn create_ticket(
     deps: &BotDeps,
     bot: &Bot,
@@ -220,10 +223,28 @@ pub fn create_ticket(
     params: CreateTicketParams,
 ) -> Result<TicketReceipt, String> {
     actor.require_authorized()?;
-    let quote = params.quote.clone().unwrap_or_else(|| params.request.clone());
-    if !actor.is_owner() {
-        actor.verified_quote(Some(&quote))?;
+    if !actor.is_owner() && !actor.has_user_words() {
+        return Err(UNAUTHORIZED.into());
     }
+    // 开单只要求这是带本轮用户消息的已授权回合：Bot 把理解到的需求写进
+    // title/brief/doneMeans 即可，不再要求 request 逐字等于本轮原话。
+    // 原话或转述都只作为可选定位线索与去重键；缺失时退回本轮原话。
+    let request_text = if !actor.is_owner() && params.request.trim().is_empty() {
+        actor.user_text.trim().to_string()
+    } else {
+        params.request.clone()
+    };
+    let quote = params
+        .quote
+        .as_deref()
+        .map(str::trim)
+        .filter(|quote| !quote.is_empty())
+        .or_else(|| {
+            let request = request_text.trim();
+            (!request.is_empty()).then_some(request)
+        })
+        .unwrap_or_else(|| actor.user_text.trim())
+        .to_string();
     let store = deps.bot.store();
     // 重试快路径：同一段引用、同一诉求（标题/brief/验收）的重试只开一张单；
     // 同一段引用下另一个诉求（或同一消息里另一段引用）继续走下面开新单。
@@ -259,7 +280,7 @@ pub fn create_ticket(
         branch_slug: params.branch_slug,
         brief: params.brief,
         done_means: params.done_means,
-        request: params.request,
+        request: request_text,
         project,
         requester: Some(params.requester),
         completion_policy: params.completion_policy,
@@ -285,6 +306,28 @@ pub fn create_ticket(
         TicketReceipt { ticket: receipt.ticket, reused: receipt.reused }
     };
     bind_channel_topic(store, &bot.id, actor, &receipt.ticket.id)?;
+    if !receipt.reused && !actor.is_owner() {
+        // 底线：新工单必须能追溯回本轮用户消息（及接收记录 requestId）。
+        // 写入失败不影响已入账的工单。
+        let provenance = TicketEvent {
+            id: 0,
+            ticket_id: receipt.ticket.id.clone(),
+            at: chrono::Utc::now(),
+            kind: "request".into(),
+            actor: "bot".into(),
+            data: serde_json::json!({
+                "source": actor.source,
+                "messageId": actor.message_id,
+                "requestId": params.request_id,
+                "userWords": actor.user_text.trim(),
+                "quote": quote,
+                "verbatim": actor.user_text.contains(quote.as_str()),
+            }),
+        };
+        if let Err(error) = store.append_event(&provenance) {
+            tracing::warn!(target: "nia::bot", %error, "ticket request provenance was not saved");
+        }
+    }
     let ticket_trace = super::dispatch::ticket_trace(store, &receipt.ticket.id);
     crate::activity::info("bot", "ticket.created", "工单已写入账本")
         .trace(ticket_trace)
