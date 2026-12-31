@@ -1312,12 +1312,11 @@ pub struct InboxItem {
     pub updated_at: DateTime<Utc>,
 }
 
-/// When a scheduled task runs, in this device's local time.
+/// When a scheduled task runs, in this device's local time — or, for a
+/// webhook task, whatever inbound HTTP request triggers it.
 ///
-/// The two shapes cover what people actually ask for without a cron parser:
-/// "every N minutes/hours" and "at HH:MM on these days". The engine computes
-/// the next run from the spec every time, so an edited task can never keep a
-/// stale slot.
+/// The engine computes the next run from the spec every time, so an edited
+/// task can never keep a stale slot. Webhook tasks have no slot at all.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ScheduleSpec {
@@ -1332,12 +1331,189 @@ pub enum ScheduleSpec {
         #[serde(default)]
         days: Vec<u8>,
     },
+    /// Once, at an absolute instant. After it fires the task stays saved but
+    /// has no next slot.
+    #[serde(rename_all = "camelCase")]
+    Once { run_at: DateTime<Utc> },
+    /// On an inbound HTTP request to the engine's webhook listener.
+    #[serde(rename_all = "camelCase")]
+    Webhook {
+        /// Opaque URL-safe token identifying this task's endpoint. Empty on
+        /// the way in from the form; the ledger assigns one on save.
+        #[serde(default)]
+        endpoint_token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<WebhookSignature>,
+        /// Reject requests whose timestamp is older than this many minutes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_delivery_age_minutes: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dedupe: Option<WebhookDedupe>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        filters: Vec<WebhookFilter>,
+    },
+}
+
+/// How an inbound webhook request is authenticated: an HMAC-SHA256 of the raw
+/// body, sent in `header` as `<prefix><hex|base64 digest>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookSignature {
+    pub header: String,
+    #[serde(default)]
+    pub prefix: String,
+    pub encoding: WebhookSignatureEncoding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WebhookSignatureEncoding {
+    #[default]
+    Hex,
+    Base64,
+}
+
+/// Duplicate and burst control for webhook deliveries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookDedupe {
+    /// A path into the request whose value acts as an idempotency key: the
+    /// same key runs only once within 7 days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_key: Option<String>,
+    /// A path into the request whose value groups deliveries: burst
+    /// deliveries sharing a key run once, with the latest payload, when the
+    /// window from the first delivery closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coalesce_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coalesce_window_seconds: Option<u32>,
+}
+
+/// A single predicate a webhook request must satisfy before it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookFilter {
+    /// `body.a.b`, `headers.x-name` or `query.name`.
+    pub path: String,
+    pub op: WebhookFilterOp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<WebhookFilterValue>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WebhookFilterOp {
+    Equals,
+    NotEquals,
+    StartsWith,
+    #[serde(rename = "in")]
+    In,
+    Exists,
+}
+
+/// A filter's operand: one string, or a list for `in`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WebhookFilterValue {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// A task's webhook endpoint, as the UI shows it. The secret itself never
+/// leaves the ledger; `has_secret` only says one is stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTaskWebhook {
+    pub path: String,
+    pub url: String,
+    #[serde(default)]
+    pub has_secret: bool,
+}
+
+/// What happens to the chat a task runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledThreadMode {
+    /// A brand-new thread on every run.
+    #[default]
+    NewThread,
+    /// One thread, continuing the same conversation on every run.
+    Continue,
+    /// One thread, but a fresh agent session (no remembered context) each run.
+    FreshSession,
+}
+
+impl ScheduledThreadMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ScheduledThreadMode::NewThread => "new_thread",
+            ScheduledThreadMode::Continue => "continue",
+            ScheduledThreadMode::FreshSession => "fresh_session",
+        }
+    }
+
+    pub fn from_str_lossy(value: &str) -> Self {
+        match value {
+            "continue" => ScheduledThreadMode::Continue,
+            "fresh_session" => ScheduledThreadMode::FreshSession,
+            _ => ScheduledThreadMode::NewThread,
+        }
+    }
+}
+
+/// Where a task's runs check out the project before working.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ScheduledWorkspace {
+    /// Work directly in the project checkout.
+    #[default]
+    Root,
+    /// Work in a checkout that already exists on disk.
+    #[serde(rename_all = "camelCase")]
+    ExistingWorktree { worktree_path: String },
+    /// Cut a new git worktree for every run, based on `base_ref` (empty means
+    /// the repository's default branch).
+    #[serde(rename_all = "camelCase")]
+    Worktree {
+        #[serde(default)]
+        base_ref: String,
+        #[serde(default = "default_start_from_origin")]
+        start_from_origin: bool,
+    },
+}
+
+fn default_start_from_origin() -> bool {
+    true
+}
+
+/// The harness + model a task's runs use. `None` on a task keeps the
+/// engine's default harness in the project folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledModelSelection {
+    pub harness: HarnessId,
+    pub model: String,
 }
 
 /// The shortest interval accepted: one minute (cron's granularity).
 pub const MIN_SCHEDULE_INTERVAL_MINUTES: u32 = 1;
 /// The longest interval accepted: seven days.
 pub const MAX_SCHEDULE_INTERVAL_MINUTES: u32 = 7 * 24 * 60;
+/// Bounds for how stale a webhook delivery's timestamp may be.
+pub const MIN_WEBHOOK_AGE_MINUTES: u32 = 1;
+pub const MAX_WEBHOOK_AGE_MINUTES: u32 = 1440;
+/// Bounds for the coalesce window, in seconds.
+pub const MIN_COALESCE_WINDOW_SECONDS: u32 = 10;
+pub const MAX_COALESCE_WINDOW_SECONDS: u32 = 3600;
+/// Default coalesce window when a coalesce key is given without one.
+pub const DEFAULT_COALESCE_WINDOW_SECONDS: u32 = 120;
+/// At most this many filters on one webhook task.
+pub const MAX_WEBHOOK_FILTERS: usize = 16;
+/// How long a replay key blocks duplicates.
+pub const WEBHOOK_REPLAY_WINDOW_SECONDS: i64 = 7 * 24 * 60 * 60;
+/// Default header carrying a delivery timestamp.
+pub const WEBHOOK_TIMESTAMP_HEADER: &str = "x-webhook-timestamp";
 
 fn parse_clock_time(value: &str) -> Option<(u32, u32)> {
     let (hour, minute) = value.trim().split_once(':')?;
@@ -1350,6 +1526,47 @@ fn parse_clock_time(value: &str) -> Option<(u32, u32)> {
     let hour: u32 = hour.parse().ok()?;
     let minute: u32 = minute.parse().ok()?;
     (hour < 24 && minute < 60).then_some((hour, minute))
+}
+
+/// Whether `path` names a value in the request for a dedupe key:
+/// `request`, or `body`/`headers`/`query` followed by dot-separated,
+/// non-empty segments.
+pub fn valid_webhook_key_path(path: &str) -> bool {
+    let path = path.trim();
+    if path == "request" {
+        return true;
+    }
+    let mut parts = path.split('.');
+    let Some(root) = parts.next() else {
+        return false;
+    };
+    if !matches!(root, "body" | "headers" | "query") {
+        return false;
+    }
+    let mut any = false;
+    for segment in parts {
+        if segment.trim().is_empty() || segment.contains(|c: char| c.is_whitespace()) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// Whether `path` is a valid filter target: `body`, `headers` or `query`,
+/// optionally followed by `.anything`.
+pub fn valid_webhook_filter_path(path: &str) -> bool {
+    ["body", "headers", "query"]
+        .iter()
+        .any(|root| path == *root || path.starts_with(&format!("{root}.")))
+}
+
+fn valid_endpoint_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 64
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl ScheduleSpec {
@@ -1376,10 +1593,82 @@ impl ScheduleSpec {
                 }
                 Ok(())
             }
+            ScheduleSpec::Once { .. } => Ok(()),
+            ScheduleSpec::Webhook {
+                endpoint_token,
+                signature,
+                max_delivery_age_minutes,
+                dedupe,
+                filters,
+            } => {
+                if !valid_endpoint_token(endpoint_token) {
+                    return Err("webhook 端点标识无效".into());
+                }
+                if let Some(signature) = signature
+                    && signature.header.trim().is_empty()
+                {
+                    return Err("签名校验需要填写请求头名称".into());
+                }
+                if let Some(age) = max_delivery_age_minutes
+                    && !(MIN_WEBHOOK_AGE_MINUTES..=MAX_WEBHOOK_AGE_MINUTES).contains(age)
+                {
+                    return Err(format!(
+                        "请求有效期需在 {MIN_WEBHOOK_AGE_MINUTES} 到 {MAX_WEBHOOK_AGE_MINUTES} 分钟之间"
+                    ));
+                }
+                if let Some(dedupe) = dedupe {
+                    for (label, key) in [
+                        ("去重 key", &dedupe.replay_key),
+                        ("合并 key", &dedupe.coalesce_key),
+                    ] {
+                        if let Some(key) = key
+                            && !key.trim().is_empty()
+                            && !valid_webhook_key_path(key)
+                        {
+                            return Err(format!(
+                                "{label} 路径无效，应为 request 或 body.x / headers.x / query.x"
+                            ));
+                        }
+                    }
+                    if let Some(window) = dedupe.coalesce_window_seconds
+                        && !(MIN_COALESCE_WINDOW_SECONDS..=MAX_COALESCE_WINDOW_SECONDS)
+                            .contains(&window)
+                    {
+                        return Err(format!(
+                            "合并窗口需在 {MIN_COALESCE_WINDOW_SECONDS} 到 {MAX_COALESCE_WINDOW_SECONDS} 秒之间"
+                        ));
+                    }
+                }
+                if filters.len() > MAX_WEBHOOK_FILTERS {
+                    return Err(format!("过滤条件最多 {MAX_WEBHOOK_FILTERS} 条"));
+                }
+                for filter in filters {
+                    if !valid_webhook_filter_path(&filter.path) {
+                        return Err(format!(
+                            "过滤路径无效：{}，应为 body.x / headers.x / query.x",
+                            filter.path
+                        ));
+                    }
+                    match filter.op {
+                        WebhookFilterOp::In => {
+                            if !matches!(filter.value, Some(WebhookFilterValue::Many(_))) {
+                                return Err("in 过滤条件需要一个值列表".into());
+                            }
+                        }
+                        WebhookFilterOp::Exists => {}
+                        _ => {
+                            if !matches!(filter.value, Some(WebhookFilterValue::One(_))) {
+                                return Err("过滤条件需要填写比较值".into());
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
-    /// The first run strictly after `from`.
+    /// The first run strictly after `from`. Webhook tasks have no slot.
     ///
     /// Intervals count elapsed time from `from` (so DST changes don't shift
     /// them); daily runs resolve a local wall-clock time afresh each day (so
@@ -1417,6 +1706,8 @@ impl ScheduleSpec {
                 }
                 None
             }
+            ScheduleSpec::Once { run_at } => (*run_at > from).then_some(*run_at),
+            ScheduleSpec::Webhook { .. } => None,
         }
     }
 }
@@ -1463,7 +1754,8 @@ impl ScheduledRunStatus {
 pub struct ScheduledTask {
     pub id: String,
     pub name: String,
-    /// The instruction the agent receives; plain natural language.
+    /// The instruction the agent receives; plain natural language (with
+    /// `{{body.x}}`-style placeholders on webhook tasks).
     #[serde(default)]
     pub prompt: String,
     /// The project (Nia Space) the runs work in. `None` runs without a project.
@@ -1474,9 +1766,31 @@ pub struct ScheduledTask {
     pub project_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_path: Option<String>,
+    /// The device the runs execute on; `None` / the local device means here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    /// Whether runs open a new thread, continue one, or reuse it with a
+    /// fresh agent session.
+    #[serde(default)]
+    pub thread_mode: ScheduledThreadMode,
+    /// The thread reused by Continue / FreshSession modes, once a run exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// Where the project is checked out for each run.
+    #[serde(default)]
+    pub workspace: ScheduledWorkspace,
+    /// Harness + model for the runs; `None` keeps the engine default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ScheduledModelSelection>,
     pub schedule: ScheduleSpec,
+    /// The webhook endpoint as shown to the user (webhook tasks only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<ScheduledTaskWebhook>,
     pub enabled: bool,
-    /// When the next scheduled run is due; `None` while disabled.
+    /// When the next scheduled run is due; `None` while disabled or for
+    /// webhook tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_run_at: Option<DateTime<Utc>>,
     /// The most recent run's start, status and result excerpt.
@@ -1540,6 +1854,55 @@ mod tests {
         assert!(ScheduleSpec::Interval { every_minutes: 0 }.validate().is_err());
         assert!(ScheduleSpec::Daily { time: "25:00".into(), days: vec![] }.validate().is_err());
         assert!(ScheduleSpec::Daily { time: "09:00".into(), days: vec![7] }.validate().is_err());
+        let once: ScheduleSpec =
+            serde_json::from_str(r#"{"kind":"once","runAt":"2026-12-31T09:00:00Z"}"#).unwrap();
+        assert!(matches!(once, ScheduleSpec::Once { .. }));
+        assert!(once.validate().is_ok());
+        assert!(once.next_after(DateTime::parse_from_rfc3339("2026-12-31T08:00:00Z").unwrap().with_timezone(&Utc)).is_some());
+        assert!(once.next_after(DateTime::parse_from_rfc3339("2026-12-31T10:00:00Z").unwrap().with_timezone(&Utc)).is_none());
+        let webhook: ScheduleSpec = serde_json::from_str(
+            r#"{"kind":"webhook","endpointToken":"tok_1","signature":{"header":"X-Sig","prefix":"sha256=","encoding":"hex"},"maxDeliveryAgeMinutes":5,"dedupe":{"replayKey":"body.id","coalesceKey":"query.k","coalesceWindowSeconds":30},"filters":[{"path":"body.action","op":"equals","value":"opened"}]}"#,
+        )
+        .unwrap();
+        assert!(webhook.validate().is_ok());
+        assert!(webhook.next_after(Utc::now()).is_none());
+        let bad_webhook: ScheduleSpec = serde_json::from_str(
+            r#"{"kind":"webhook","endpointToken":"tok_1","filters":[{"path":"headers.X","op":"equals","value":"1"}],"maxDeliveryAgeMinutes":0}"#,
+        )
+        .unwrap();
+        assert!(bad_webhook.validate().is_err());
+    }
+
+    #[test]
+    fn scheduled_task_new_fields_round_trip_with_defaults() {
+        let old: ScheduledTask = serde_json::from_str(
+            r#"{"id":"st_1","name":"n","schedule":{"kind":"interval","everyMinutes":5},"enabled":true,"createdAt":"2026-12-31T00:00:00Z","updatedAt":"2026-12-31T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.thread_mode, ScheduledThreadMode::NewThread);
+        assert_eq!(old.workspace, ScheduledWorkspace::Root);
+        assert!(old.model.is_none());
+        assert!(old.webhook.is_none());
+        let ws: ScheduledWorkspace = serde_json::from_str(
+            r#"{"kind":"worktree","baseRef":"main","startFromOrigin":false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ws,
+            ScheduledWorkspace::Worktree { base_ref: "main".into(), start_from_origin: false }
+        );
+        let ws: ScheduledWorkspace = serde_json::from_str(r#"{"kind":"worktree"}"#).unwrap();
+        assert!(matches!(ws, ScheduledWorkspace::Worktree { ref base_ref, start_from_origin: true } if base_ref.is_empty()));
+        let ws: ScheduledWorkspace = serde_json::from_str(
+            r#"{"kind":"existingWorktree","worktreePath":"/tmp/wt"}"#,
+        )
+        .unwrap();
+        assert!(matches!(ws, ScheduledWorkspace::ExistingWorktree { .. }));
+        assert_eq!(ScheduledThreadMode::FreshSession.as_str(), "fresh_session");
+        assert_eq!(
+            ScheduledThreadMode::from_str_lossy("continue"),
+            ScheduledThreadMode::Continue
+        );
     }
 
     #[test]

@@ -7,7 +7,8 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use nia_proto::bot::{
-    ScheduleSpec, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun,
+    ScheduleSpec, ScheduledModelSelection, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun,
+    ScheduledTaskWebhook, ScheduledThreadMode, ScheduledWorkspace,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -21,11 +22,19 @@ pub struct NewScheduledTask {
     pub project_space_id: Option<String>,
     pub project_name: Option<String>,
     pub project_path: Option<String>,
+    pub device_id: Option<String>,
+    pub device_name: Option<String>,
+    pub thread_mode: ScheduledThreadMode,
+    pub workspace: ScheduledWorkspace,
+    pub model: Option<ScheduledModelSelection>,
     pub schedule: ScheduleSpec,
+    /// Required when the schedule is a webhook with a signature check.
+    pub webhook_secret: Option<String>,
     pub enabled: bool,
 }
 
-/// What editing a task may change.
+/// What editing a task may change. An empty `webhook_secret` on a task that
+/// already stores one keeps the stored secret.
 #[derive(Debug, Clone)]
 pub struct ScheduledTaskPatch {
     pub name: String,
@@ -33,7 +42,13 @@ pub struct ScheduledTaskPatch {
     pub project_space_id: Option<String>,
     pub project_name: Option<String>,
     pub project_path: Option<String>,
+    pub device_id: Option<String>,
+    pub device_name: Option<String>,
+    pub thread_mode: ScheduledThreadMode,
+    pub workspace: ScheduledWorkspace,
+    pub model: Option<ScheduledModelSelection>,
     pub schedule: ScheduleSpec,
+    pub webhook_secret: Option<String>,
 }
 
 /// A run row to insert: the engine has made the chat and is about to queue
@@ -79,9 +94,72 @@ pub(super) fn prepare(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_scheduled_runs_status
             ON scheduled_task_runs(status);
         CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due
-            ON scheduled_tasks(enabled, next_run_at);",
+            ON scheduled_tasks(enabled, next_run_at);
+        CREATE TABLE IF NOT EXISTS scheduled_webhook_replays (
+            task_id TEXT NOT NULL,
+            key TEXT NOT NULL,
+            seen_at INTEGER NOT NULL,
+            PRIMARY KEY (task_id, key)
+        );",
     )?;
+    // Columns added after the first release: add them in place on old ledgers.
+    let mut existing = std::collections::HashSet::new();
+    {
+        let mut statement = conn.prepare("PRAGMA table_info(scheduled_tasks)")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+        for row in rows {
+            existing.insert(row?);
+        }
+    }
+    for (column, ddl) in [
+        ("device_id", "TEXT"),
+        ("device_name", "TEXT"),
+        ("thread_mode", "TEXT NOT NULL DEFAULT 'new_thread'"),
+        ("chat_id", "TEXT"),
+        ("workspace_json", "TEXT"),
+        ("model_json", "TEXT"),
+        ("webhook_secret", "TEXT"),
+    ] {
+        if !existing.contains(column) {
+            conn.execute(
+                &format!("ALTER TABLE scheduled_tasks ADD COLUMN {column} {ddl}"),
+                [],
+            )?;
+        }
+    }
     Ok(())
+}
+
+/// Resolve the endpoint token and secret for a schedule being saved: a new
+/// webhook schedule keeps the old token when one existed (so the URL the
+/// person already configured in the sender never changes) and otherwise gets
+/// a fresh random one. The secret is kept unless a new non-empty one is given.
+fn settle_webhook(
+    schedule: &mut ScheduleSpec,
+    old_token: Option<String>,
+    old_secret: Option<String>,
+    new_secret: Option<String>,
+) -> Result<Option<String>> {
+    let ScheduleSpec::Webhook { endpoint_token, signature, .. } = schedule else {
+        return Ok(None);
+    };
+    if endpoint_token.trim().is_empty() {
+        *endpoint_token = old_token.unwrap_or_else(crate::ids::new_webhook_token);
+    }
+    if signature.is_none() {
+        return Ok(None);
+    }
+    let old = old_secret.unwrap_or_default();
+    let new = new_secret.unwrap_or_default();
+    let secret = if !new.trim().is_empty() { new.trim().to_owned() } else { old };
+    if secret.is_empty() {
+        return Err(StoreError::Invalid("签名校验需要填写密钥".into()));
+    }
+    Ok(Some(secret))
+}
+
+fn webhook_endpoint_path(token: &str) -> String {
+    format!("/api/hooks/scheduled-task/{token}")
 }
 
 fn timestamp(seconds: i64) -> DateTime<Utc> {
@@ -102,7 +180,8 @@ fn normalize_new(new: &NewScheduledTask) -> Result<()> {
     if new.prompt.trim().is_empty() {
         return Err(StoreError::Invalid("定时任务需要填写执行内容".into()));
     }
-    new.schedule.validate().map_err(StoreError::Invalid)?;
+    // The schedule is validated by the caller after `settle_webhook` has
+    // filled in the token a new webhook gets, so an empty token is fine here.
     Ok(())
 }
 
@@ -112,6 +191,33 @@ fn read_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledTask> {
         .unwrap_or(ScheduleSpec::Interval { every_minutes: 60 });
     let last_run_status: Option<String> = row.get("last_run_status").ok().flatten();
     let run_count: i64 = row.get("run_count").ok().flatten().unwrap_or(0);
+    let workspace_json: Option<String> = row.get("workspace_json").ok().flatten();
+    let workspace: ScheduledWorkspace = workspace_json
+        .as_deref()
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+    let model_json: Option<String> = row.get("model_json").ok().flatten();
+    let model: Option<ScheduledModelSelection> =
+        model_json.as_deref().and_then(|json| serde_json::from_str(json).ok());
+    let thread_mode: String = row
+        .get::<_, Option<String>>("thread_mode")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let has_secret: bool = row
+        .get::<_, Option<String>>("webhook_secret")
+        .ok()
+        .flatten()
+        .is_some_and(|secret| !secret.is_empty());
+    let webhook = match &schedule {
+        ScheduleSpec::Webhook { endpoint_token, .. } => Some(ScheduledTaskWebhook {
+            path: webhook_endpoint_path(endpoint_token),
+            // Filled in by the engine, which knows the listener's address.
+            url: String::new(),
+            has_secret,
+        }),
+        _ => None,
+    };
     Ok(ScheduledTask {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -119,7 +225,14 @@ fn read_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledTask> {
         project_space_id: row.get("project_space_id")?,
         project_name: row.get("project_name")?,
         project_path: row.get("project_path")?,
+        device_id: row.get("device_id").ok().flatten(),
+        device_name: row.get("device_name").ok().flatten(),
+        thread_mode: ScheduledThreadMode::from_str_lossy(&thread_mode),
+        chat_id: row.get("chat_id").ok().flatten(),
+        workspace,
+        model,
         schedule,
+        webhook,
         enabled: row.get::<_, i64>("enabled")? != 0,
         next_run_at: optional_timestamp(row.get("next_run_at")?),
         last_run_at: optional_timestamp(row.get("last_run_at").ok().flatten()),
@@ -191,16 +304,30 @@ impl BotStore {
         normalize_new(new)?;
         let id = crate::ids::new_scheduled_task_id();
         let now = Utc::now();
-        let schedule_json = serde_json::to_string(&new.schedule)
+        let mut schedule = new.schedule.clone();
+        let secret = settle_webhook(&mut schedule, None, None, new.webhook_secret.clone())?;
+        schedule.validate().map_err(StoreError::Invalid)?;
+        let schedule_json = serde_json::to_string(&schedule)
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
-        let next_run_at = new.enabled.then(|| new.schedule.next_after(now)).flatten();
+        let workspace_json = serde_json::to_string(&new.workspace)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        let model_json = new
+            .model
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        let next_run_at = new.enabled.then(|| schedule.next_after(now)).flatten();
         let name = new.name.trim().to_owned();
         let prompt = new.prompt.trim().to_owned();
         self.with(|conn| {
             conn.execute(
                 "INSERT INTO scheduled_tasks (id, name, prompt, project_space_id, project_name,
-                     project_path, schedule_json, enabled, next_run_at, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                     project_path, device_id, device_name, thread_mode, workspace_json,
+                     model_json, schedule_json, webhook_secret, enabled, next_run_at,
+                     created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                     ?16, ?16)",
                 params![
                     id,
                     name,
@@ -208,7 +335,13 @@ impl BotStore {
                     new.project_space_id,
                     new.project_name,
                     new.project_path,
+                    new.device_id,
+                    new.device_name,
+                    new.thread_mode.as_str(),
+                    workspace_json,
+                    model_json,
                     schedule_json,
+                    secret,
                     i64::from(new.enabled),
                     next_run_at.map(|at| at.timestamp()),
                     now.timestamp(),
@@ -225,7 +358,9 @@ impl BotStore {
 
     /// Replace the editable fields. A schedule or enabled change recomputes
     /// the next run from now; an edit that leaves the schedule alone keeps
-    /// the pending slot (so fixing a typo never pushes the run back).
+    /// the pending slot (so fixing a typo never pushes the run back). A
+    /// change of thread mode, workspace, device or project drops the reused
+    /// chat so the next run starts cleanly in the new place.
     pub fn update_scheduled_task(
         &self,
         id: &str,
@@ -237,13 +372,17 @@ impl BotStore {
             project_space_id: patch.project_space_id.clone(),
             project_name: patch.project_name.clone(),
             project_path: patch.project_path.clone(),
+            device_id: patch.device_id.clone(),
+            device_name: patch.device_name.clone(),
+            thread_mode: patch.thread_mode,
+            workspace: patch.workspace.clone(),
+            model: patch.model.clone(),
             schedule: patch.schedule.clone(),
+            webhook_secret: patch.webhook_secret.clone(),
             enabled: true,
         };
         normalize_new(&probe)?;
         let now = Utc::now();
-        let schedule_json = serde_json::to_string(&patch.schedule)
-            .map_err(|error| StoreError::Invalid(error.to_string()))?;
         let name = patch.name.trim().to_owned();
         let prompt = patch.prompt.trim().to_owned();
         self.with(|conn| {
@@ -254,11 +393,67 @@ impl BotStore {
                         row.get::<_, String>("schedule_json")?,
                         row.get::<_, i64>("enabled")? != 0,
                         row.get::<_, Option<i64>>("next_run_at")?,
+                        row.get::<_, Option<String>>("chat_id")?,
+                        row.get::<_, Option<String>>("thread_mode")?,
+                        row.get::<_, Option<String>>("workspace_json")?,
+                        row.get::<_, Option<String>>("device_id")?,
+                        row.get::<_, Option<String>>("project_space_id")?,
+                        row.get::<_, Option<String>>("project_path")?,
+                        row.get::<_, Option<String>>("webhook_secret")?,
                     ))
                 })
                 .optional()?;
-            let Some((old_schedule, enabled, old_next)) = existing else {
+            let Some((
+                old_schedule,
+                enabled,
+                old_next,
+                old_chat,
+                old_thread_mode,
+                old_workspace,
+                old_device,
+                old_space,
+                old_path,
+                old_secret,
+            )) = existing
+            else {
                 return Err(StoreError::NoSuchTicket(id.to_owned()));
+            };
+            let old_spec: Option<ScheduleSpec> = serde_json::from_str(&old_schedule).ok();
+            let old_token = match &old_spec {
+                Some(ScheduleSpec::Webhook { endpoint_token, .. }) => {
+                    Some(endpoint_token.clone())
+                }
+                _ => None,
+            };
+            let mut schedule = patch.schedule.clone();
+            let secret = settle_webhook(
+                &mut schedule,
+                old_token,
+                old_secret.clone(),
+                patch.webhook_secret.clone(),
+            )?;
+            schedule.validate().map_err(StoreError::Invalid)?;
+            let schedule_json = serde_json::to_string(&schedule)
+                .map_err(|error| StoreError::Invalid(error.to_string()))?;
+            let workspace_json = serde_json::to_string(&patch.workspace)
+                .map_err(|error| StoreError::Invalid(error.to_string()))?;
+            let model_json = patch
+                .model
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|error| StoreError::Invalid(error.to_string()))?;
+            let old_workspace = old_workspace.unwrap_or_default();
+            let old_thread_mode = old_thread_mode.unwrap_or_default();
+            let chat_id = if old_thread_mode == patch.thread_mode.as_str()
+                && old_workspace == workspace_json
+                && old_device == patch.device_id
+                && old_space == patch.project_space_id
+                && old_path == patch.project_path
+            {
+                old_chat
+            } else {
+                None
             };
             let same_schedule = old_schedule == schedule_json;
             let next_run_at = if !enabled {
@@ -266,14 +461,16 @@ impl BotStore {
             } else if same_schedule {
                 old_next
                     .map(timestamp)
-                    .or_else(|| patch.schedule.next_after(now))
+                    .or_else(|| schedule.next_after(now))
             } else {
-                patch.schedule.next_after(now)
+                schedule.next_after(now)
             };
             transaction.execute(
                 "UPDATE scheduled_tasks SET name = ?2, prompt = ?3, project_space_id = ?4,
-                     project_name = ?5, project_path = ?6, schedule_json = ?7,
-                     next_run_at = ?8, updated_at = ?9 WHERE id = ?1",
+                     project_name = ?5, project_path = ?6, device_id = ?7, device_name = ?8,
+                     thread_mode = ?9, workspace_json = ?10, model_json = ?11, chat_id = ?12,
+                     schedule_json = ?13, webhook_secret = ?14, next_run_at = ?15,
+                     updated_at = ?16 WHERE id = ?1",
                 params![
                     id,
                     name,
@@ -281,7 +478,14 @@ impl BotStore {
                     patch.project_space_id,
                     patch.project_name,
                     patch.project_path,
+                    patch.device_id,
+                    patch.device_name,
+                    patch.thread_mode.as_str(),
+                    workspace_json,
+                    model_json,
+                    chat_id,
                     schedule_json,
+                    secret,
                     next_run_at.map(|at| at.timestamp()),
                     now.timestamp(),
                 ],
@@ -299,6 +503,8 @@ impl BotStore {
         self.with(|conn| {
             let transaction = conn.transaction()?;
             transaction.execute("DELETE FROM scheduled_task_runs WHERE task_id = ?1", [id])?;
+            transaction
+                .execute("DELETE FROM scheduled_webhook_replays WHERE task_id = ?1", [id])?;
             let removed = transaction.execute("DELETE FROM scheduled_tasks WHERE id = ?1", [id])?;
             transaction.commit()?;
             Ok(removed > 0)
@@ -343,6 +549,81 @@ impl BotStore {
                 .map_err(StoreError::from)?;
             transaction.commit()?;
             Ok(task)
+        })
+    }
+
+    /// Remember the reused thread (Continue / FreshSession modes) so the
+    /// next run lands in the same chat.
+    pub fn set_scheduled_task_chat(&self, id: &str, chat_id: Option<&str>) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE scheduled_tasks SET chat_id = ?2 WHERE id = ?1",
+                params![id, chat_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The stored HMAC secret of a task's webhook signature check, if any.
+    pub fn scheduled_task_webhook_secret(&self, id: &str) -> Result<Option<String>> {
+        self.with(|conn| {
+            let secret: Option<String> = conn
+                .query_row(
+                    "SELECT webhook_secret FROM scheduled_tasks WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            Ok(secret.filter(|secret| !secret.is_empty()))
+        })
+    }
+
+    /// Find the task whose webhook endpoint token is `token`.
+    pub fn scheduled_task_by_webhook_token(&self, token: &str) -> Result<Option<ScheduledTask>> {
+        Ok(self.scheduled_tasks()?.into_iter().find(|task| {
+            matches!(
+                &task.schedule,
+                ScheduleSpec::Webhook { endpoint_token, .. } if endpoint_token == token
+            )
+        }))
+    }
+
+    /// Claim a replay key for a task. Returns `true` when the key was already
+    /// seen inside `window_seconds` (the delivery is a duplicate and must be
+    /// skipped); otherwise records it and returns `false`.
+    pub fn claim_webhook_replay(
+        &self,
+        task_id: &str,
+        key: &str,
+        window_seconds: i64,
+    ) -> Result<bool> {
+        let now = Utc::now().timestamp();
+        let window = window_seconds.max(1);
+        self.with(|conn| {
+            let seen: Option<i64> = conn
+                .query_row(
+                    "SELECT seen_at FROM scheduled_webhook_replays WHERE task_id = ?1 AND key = ?2",
+                    params![task_id, key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(seen_at) = seen
+                && now - seen_at < window
+            {
+                return Ok(true);
+            }
+            conn.execute(
+                "INSERT INTO scheduled_webhook_replays (task_id, key, seen_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(task_id, key) DO UPDATE SET seen_at = excluded.seen_at",
+                params![task_id, key, now],
+            )?;
+            conn.execute(
+                "DELETE FROM scheduled_webhook_replays WHERE task_id = ?1 AND seen_at < ?2",
+                params![task_id, now - window.max(7 * 24 * 60 * 60)],
+            )?;
+            Ok(false)
         })
     }
 
@@ -520,7 +801,13 @@ mod tests {
             project_space_id: Some("space_1".into()),
             project_name: Some("nia".into()),
             project_path: Some("/tmp/nia".into()),
+            device_id: None,
+            device_name: None,
+            thread_mode: ScheduledThreadMode::NewThread,
+            workspace: ScheduledWorkspace::Root,
+            model: None,
             schedule: ScheduleSpec::Interval { every_minutes: 30 },
+            webhook_secret: None,
             enabled: true,
         }
     }
@@ -545,7 +832,13 @@ mod tests {
                     project_space_id: task.project_space_id.clone(),
                     project_name: task.project_name.clone(),
                     project_path: task.project_path.clone(),
+                    device_id: None,
+                    device_name: None,
+                    thread_mode: ScheduledThreadMode::NewThread,
+                    workspace: ScheduledWorkspace::Root,
+                    model: None,
                     schedule: task.schedule.clone(),
+                    webhook_secret: None,
                 },
             )
             .unwrap();
@@ -562,7 +855,13 @@ mod tests {
                     project_space_id: None,
                     project_name: None,
                     project_path: None,
+                    device_id: None,
+                    device_name: None,
+                    thread_mode: ScheduledThreadMode::NewThread,
+                    workspace: ScheduledWorkspace::Root,
+                    model: None,
                     schedule: ScheduleSpec::Interval { every_minutes: 60 },
+                    webhook_secret: None,
                 },
             )
             .unwrap();
@@ -643,5 +942,123 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].chat_id.as_deref(), Some("chat_1"));
         assert!(store.running_scheduled_runs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn webhook_tasks_keep_token_and_secret_across_edits() {
+        let store = BotStore::open_in_memory().unwrap();
+        let mut webhook = new_task("hook");
+        webhook.schedule = ScheduleSpec::Webhook {
+            endpoint_token: String::new(),
+            signature: None,
+            max_delivery_age_minutes: None,
+            dedupe: None,
+            filters: vec![],
+        };
+        // A signature check without a secret is rejected.
+        webhook.schedule = match &webhook.schedule {
+            ScheduleSpec::Webhook { endpoint_token, max_delivery_age_minutes, dedupe, filters, .. } => {
+                ScheduleSpec::Webhook {
+                    endpoint_token: endpoint_token.clone(),
+                    signature: Some(nia_proto::bot::WebhookSignature {
+                        header: "X-Sig".into(),
+                        prefix: "sha256=".into(),
+                        encoding: nia_proto::bot::WebhookSignatureEncoding::Hex,
+                    }),
+                    max_delivery_age_minutes: max_delivery_age_minutes.clone(),
+                    dedupe: dedupe.clone(),
+                    filters: filters.clone(),
+                }
+            }
+            other => other.clone(),
+        };
+        assert!(store.create_scheduled_task(&webhook).is_err());
+        webhook.webhook_secret = Some("s3cret".into());
+        let created = store.create_scheduled_task(&webhook).unwrap();
+        assert!(created.next_run_at.is_none());
+        let ScheduleSpec::Webhook { endpoint_token, .. } = &created.schedule else {
+            panic!("expected webhook schedule");
+        };
+        let token = endpoint_token.clone();
+        assert!(!token.is_empty());
+        let shown = created.webhook.clone().expect("webhook info");
+        assert_eq!(shown.path, format!("/api/hooks/scheduled-task/{token}"));
+        assert!(shown.has_secret);
+        assert_eq!(store.scheduled_task_webhook_secret(&created.id).unwrap().as_deref(), Some("s3cret"));
+        assert_eq!(
+            store.scheduled_task_by_webhook_token(&token).unwrap().map(|t| t.id),
+            Some(created.id.clone())
+        );
+
+        // Editing with an empty token + empty secret keeps both.
+        let edited = store
+            .update_scheduled_task(
+                &created.id,
+                &ScheduledTaskPatch {
+                    name: "hook2".into(),
+                    prompt: created.prompt.clone(),
+                    project_space_id: created.project_space_id.clone(),
+                    project_name: created.project_name.clone(),
+                    project_path: created.project_path.clone(),
+                    device_id: None,
+                    device_name: None,
+                    thread_mode: created.thread_mode,
+                    workspace: created.workspace.clone(),
+                    model: None,
+                    schedule: match &created.schedule {
+                        ScheduleSpec::Webhook { signature, .. } => ScheduleSpec::Webhook {
+                            endpoint_token: String::new(),
+                            signature: signature.clone(),
+                            max_delivery_age_minutes: None,
+                            dedupe: None,
+                            filters: vec![],
+                        },
+                        other => other.clone(),
+                    },
+                    webhook_secret: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(edited.name, "hook2");
+        assert!(edited.webhook.as_ref().unwrap().has_secret);
+        assert_eq!(store.scheduled_task_webhook_secret(&created.id).unwrap().as_deref(), Some("s3cret"));
+        let ScheduleSpec::Webhook { endpoint_token: kept, .. } = &edited.schedule else {
+            panic!("expected webhook schedule");
+        };
+        assert_eq!(kept, &token);
+
+        // Replay keys block duplicates inside the window.
+        assert!(!store.claim_webhook_replay(&created.id, "evt-1", 3600).unwrap());
+        assert!(store.claim_webhook_replay(&created.id, "evt-1", 3600).unwrap());
+        assert!(!store.claim_webhook_replay(&created.id, "evt-2", 3600).unwrap());
+    }
+
+    #[test]
+    fn reused_chat_survives_name_edit_and_resets_on_workspace_change() {
+        let store = BotStore::open_in_memory().unwrap();
+        let mut new = new_task("thread");
+        new.thread_mode = ScheduledThreadMode::Continue;
+        let task = store.create_scheduled_task(&new).unwrap();
+        store.set_scheduled_task_chat(&task.id, Some("chat_1")).unwrap();
+        let mut patch_fields = ScheduledTaskPatch {
+            name: "renamed".into(),
+            prompt: task.prompt.clone(),
+            project_space_id: task.project_space_id.clone(),
+            project_name: task.project_name.clone(),
+            project_path: task.project_path.clone(),
+            device_id: None,
+            device_name: None,
+            thread_mode: ScheduledThreadMode::Continue,
+            workspace: ScheduledWorkspace::Root,
+            model: None,
+            schedule: task.schedule.clone(),
+            webhook_secret: None,
+        };
+        let same = store.update_scheduled_task(&task.id, &patch_fields).unwrap();
+        assert_eq!(same.chat_id.as_deref(), Some("chat_1"));
+        patch_fields.workspace = ScheduledWorkspace::ExistingWorktree { worktree_path: "/tmp/wt".into() };
+        let moved = store.update_scheduled_task(&task.id, &patch_fields).unwrap();
+        assert!(moved.chat_id.is_none());
+        assert_eq!(moved.workspace, patch_fields.workspace);
     }
 }

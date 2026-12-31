@@ -35,6 +35,7 @@ pub mod reconcile;
 pub mod rotate;
 pub mod scheduler;
 pub mod scheduled;
+pub mod scheduled_webhook;
 pub mod service;
 pub mod skills;
 pub mod supervisor;
@@ -566,7 +567,10 @@ impl BotHost {
         if let Ok(inbox) = self.store.inbox_items() {
             self.inbox.send_replace(inbox);
         }
-        if let Ok(scheduled) = self.store.scheduled_tasks() {
+        if let Ok(mut scheduled) = self.store.scheduled_tasks() {
+            for task in &mut scheduled {
+                scheduled_webhook::decorate_task(task);
+            }
             self.scheduled.send_replace(scheduled);
         }
     }

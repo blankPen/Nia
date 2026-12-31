@@ -3042,6 +3042,16 @@ fn scheduled_schedule(
         .map_err(|error| RpcError::BadParams(format!("schedule: {error}")))
 }
 
+/// The destination a scheduled task runs in; absent means a new thread.
+fn scheduled_thread_mode(params: &serde_json::Value) -> nia_proto::bot::ScheduledThreadMode {
+    use nia_proto::bot::ScheduledThreadMode;
+    match params.get("threadMode").and_then(serde_json::Value::as_str) {
+        Some("continue") => ScheduledThreadMode::Continue,
+        Some("fresh_session") => ScheduledThreadMode::FreshSession,
+        _ => ScheduledThreadMode::NewThread,
+    }
+}
+
 /// A required string parameter of a Bot RPC.
 fn bot_str(params: &serde_json::Value, key: &str) -> Result<String, RpcError> {
     params
@@ -5334,16 +5344,19 @@ impl RpcService for EngineRpc {
                 self.bot_host()?.watch_scheduled_tasks(),
             ))),
             methods::LIST_SCHEDULED_TASKS => {
-                let tasks = self
+                let mut tasks = self
                     .bot_host()?
                     .store()
                     .scheduled_tasks()
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
+                for task in &mut tasks {
+                    crate::bot::scheduled_webhook::decorate_task(task);
+                }
                 RpcReply::value(&serde_json::json!(tasks))
             }
             methods::GET_SCHEDULED_TASK => {
                 let task_id = bot_str(&params, "taskId")?;
-                let task = self
+                let mut task = self
                     .bot_host()?
                     .store()
                     .scheduled_task(&task_id)
@@ -5351,6 +5364,7 @@ impl RpcService for EngineRpc {
                     .ok_or_else(|| {
                         RpcError::Failed(format!("no such scheduled task: {task_id}"))
                     })?;
+                crate::bot::scheduled_webhook::decorate_task(&mut task);
                 RpcReply::value(&serde_json::json!(task))
             }
             methods::CREATE_SCHEDULED_TASK => {
@@ -5376,6 +5390,11 @@ impl RpcService for EngineRpc {
                     .get("enabled")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(true);
+                let thread_mode = scheduled_thread_mode(&params);
+                let workspace: nia_proto::bot::ScheduledWorkspace =
+                    bot_section(&params, "workspace")?.unwrap_or_default();
+                let model: Option<nia_proto::bot::ScheduledModelSelection> =
+                    bot_section(&params, "model")?;
                 let task = crate::bot::scheduled::create_task(
                     &deps,
                     &nia_bot::NewScheduledTask {
@@ -5384,7 +5403,13 @@ impl RpcService for EngineRpc {
                         project_space_id: opt("projectSpaceId"),
                         project_name: opt("projectName"),
                         project_path: opt("projectPath"),
+                        device_id: opt("deviceId"),
+                        device_name: opt("deviceName"),
+                        thread_mode,
+                        workspace,
+                        model,
                         schedule,
+                        webhook_secret: opt("webhookSecret"),
                         enabled,
                     },
                 )
@@ -5411,6 +5436,11 @@ impl RpcService for EngineRpc {
                         .map(str::to_owned)
                 };
                 let schedule = scheduled_schedule(&params)?;
+                let thread_mode = scheduled_thread_mode(&params);
+                let workspace: nia_proto::bot::ScheduledWorkspace =
+                    bot_section(&params, "workspace")?.unwrap_or_default();
+                let model: Option<nia_proto::bot::ScheduledModelSelection> =
+                    bot_section(&params, "model")?;
                 let task = crate::bot::scheduled::update_task(
                     &deps,
                     &task_id,
@@ -5420,7 +5450,13 @@ impl RpcService for EngineRpc {
                         project_space_id: opt("projectSpaceId"),
                         project_name: opt("projectName"),
                         project_path: opt("projectPath"),
+                        device_id: opt("deviceId"),
+                        device_name: opt("deviceName"),
+                        thread_mode,
+                        workspace,
+                        model,
                         schedule,
+                        webhook_secret: opt("webhookSecret"),
                     },
                 )
                 .map_err(|error| RpcError::Failed(error.to_string()))?;

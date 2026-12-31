@@ -13,11 +13,16 @@
 
 use std::time::Duration;
 
+use std::path::Path;
+
 use chrono::{DateTime, Utc};
 use nia_bot::{NewScheduledRun, NewScheduledTask, ScheduledTaskPatch};
-use nia_proto::agent::DoneStatus;
-use nia_proto::bot::{ScheduledRunStatus, ScheduledTask, ScheduledTaskRun};
-use nia_proto::AgentEvent;
+use nia_proto::agent::{AccessMode, DoneStatus, SandboxLevel};
+use nia_proto::bot::{
+    ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, ScheduledThreadMode, ScheduledWorkspace,
+};
+use nia_proto::{AgentEvent, ChatConfig};
+use crate::repos::BranchName;
 use tokio::sync::broadcast;
 
 use crate::EngineError;
@@ -109,13 +114,25 @@ fn record_failed_start(
     }
 }
 
-/// Start one run: create its chat, record the run, queue the instruction and
-/// spawn the watcher.
+/// Start one run: create (or reuse) its chat, record the run, queue the
+/// instruction and spawn the watcher.
 pub async fn start_run(
     deps: &BotDeps,
     task: &ScheduledTask,
     trigger: &str,
     scheduled_for: Option<DateTime<Utc>>,
+) -> Result<ScheduledTaskRun, EngineError> {
+    start_run_with_prompt(deps, task, trigger, scheduled_for, None).await
+}
+
+/// Like [`start_run`], but with a rendered instruction (webhook placeholders
+/// already substituted) instead of the task's raw prompt.
+pub async fn start_run_with_prompt(
+    deps: &BotDeps,
+    task: &ScheduledTask,
+    trigger: &str,
+    scheduled_for: Option<DateTime<Utc>>,
+    prompt_override: Option<&str>,
 ) -> Result<ScheduledTaskRun, EngineError> {
     let store = deps.bot.store();
     if store
@@ -125,8 +142,14 @@ pub async fn start_run(
         return Err(EngineError::Other("该定时任务已有一次运行在进行中".into()));
     }
     let spaces = deps.workspace.read_spaces().unwrap_or_default();
-    let device = deps.doc_host.device_id();
-    let (space_id, cwd) = match task.project_space_id.as_deref() {
+    let local_device = deps.doc_host.device_id().to_string();
+    let target_device = task
+        .device_id
+        .clone()
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| local_device.clone());
+    let on_local_device = target_device == local_device;
+    let (space_id, base_cwd) = match task.project_space_id.as_deref() {
         Some(space_id) => match spaces.iter().find(|space| space.id == space_id) {
             Some(space) => (Some(space_id.to_owned()), space.path.clone()),
             None => {
@@ -146,26 +169,109 @@ pub async fn start_run(
             (None, folder.to_string_lossy().into_owned())
         }
     };
+    let has_project = space_id.is_some();
+    let mut cwd = base_cwd.clone();
+    if has_project {
+        match &task.workspace {
+            ScheduledWorkspace::Root => {}
+            ScheduledWorkspace::ExistingWorktree { worktree_path } => {
+                let path = worktree_path.trim();
+                if path.is_empty() || !Path::new(path).is_dir() {
+                    let reason = format!("指定的 worktree 目录不存在：{path}");
+                    record_failed_start(deps, &task.id, trigger, scheduled_for, &reason);
+                    return Err(EngineError::Other(reason));
+                }
+                cwd = path.to_owned();
+            }
+            ScheduledWorkspace::Worktree { base_ref, start_from_origin } => {
+                if on_local_device {
+                    match create_run_worktree(deps, &base_cwd, &task.name, base_ref, *start_from_origin)
+                        .await
+                    {
+                        Ok(path) => cwd = path,
+                        Err(error) => {
+                            let reason = format!("无法创建 worktree：{error}");
+                            record_failed_start(deps, &task.id, trigger, scheduled_for, &reason);
+                            return Err(EngineError::Other(reason));
+                        }
+                    }
+                } else {
+                    // Worktrees are cut on the engine's machine; a task on a
+                    // paired device works in that device's project checkout.
+                    tracing::warn!(
+                        target: "nia::scheduled",
+                        task = %task.id,
+                        device = %target_device,
+                        "worktree mode on a remote device falls back to the project checkout"
+                    );
+                }
+            }
+        }
+    }
 
-    let chat_id = uuid::Uuid::new_v4().to_string();
-    deps.workspace.create_chat_hosted(
-        &chat_id,
-        space_id.as_deref(),
-        if space_id.is_none() { Some(device) } else { None },
-        None,
-        // No config: the chat runs the engine's default harness in the
-        // project folder, like a fresh conversation started there.
-        None,
-        Some(cwd.clone()),
-        None,
-        None,
-    )?;
+    let config = task.model.as_ref().map(|selection| ChatConfig {
+        harness: selection.harness,
+        model: Some(selection.model.clone()),
+        reasoning: None,
+        model_options: Default::default(),
+        sandbox: SandboxLevel::WorkspaceWrite,
+        access: AccessMode::FullAccess,
+        plan: false,
+    });
+    // Continue / FreshSession reuse the task's thread when it still exists;
+    // everything else (or a vanished thread) opens a new one.
+    let mut reused_chat = None;
+    if task.thread_mode != ScheduledThreadMode::NewThread
+        && let Some(existing) = task.chat_id.as_deref()
+        && let Some(chat) = deps.workspace.chat(existing)?
+    {
+        reused_chat = Some(chat);
+    }
+    let reused = reused_chat.is_some();
+    let chat_id = match &reused_chat {
+        Some(chat) => {
+            if let Some(chat_cwd) = chat.cwd.clone().filter(|cwd| !cwd.is_empty()) {
+                cwd = chat_cwd;
+            }
+            chat.id.clone()
+        }
+        None => uuid::Uuid::new_v4().to_string(),
+    };
+    if reused {
+        if let Some(config) = &config {
+            let _ = deps.workspace.set_chat_config(&chat_id, config);
+        }
+        if task.thread_mode == ScheduledThreadMode::FreshSession {
+            // Empty session id is the "do not resume" tombstone: the next
+            // turn opens a new agent session inside the same thread.
+            deps.workspace.set_chat_harness_session(&chat_id, "", &cwd, None);
+        }
+    } else {
+        deps.workspace.create_chat_hosted(
+            &chat_id,
+            space_id.as_deref(),
+            if space_id.is_none() { Some(target_device.as_str()) } else { None },
+            None,
+            config,
+            Some(cwd.clone()),
+            None,
+            None,
+        )?;
+    }
     // Subscribe before anything is queued, so a fast first turn cannot land
-    // before the watcher is listening.
-    let subscription = match deps.sessions.subscribe(&chat_id, 0) {
+    // before the watcher is listening. A reused thread starts from its tail:
+    // older events belong to previous runs.
+    let after_seq = if reused {
+        deps.sessions.latest_event_seq(&chat_id).unwrap_or(0)
+    } else {
+        0
+    };
+    let subscription = match deps.sessions.subscribe(&chat_id, after_seq) {
         Ok(subscription) => subscription,
         Err(error) => {
-            let _ = deps.workspace.delete_chat(&chat_id);
+            if !reused {
+                let _ = deps.workspace.delete_chat(&chat_id);
+            }
             return Err(error);
         }
     };
@@ -177,14 +283,22 @@ pub async fn start_run(
     }) {
         Ok(run) => run,
         Err(error) => {
-            let _ = deps.workspace.delete_chat(&chat_id);
+            if !reused {
+                let _ = deps.workspace.delete_chat(&chat_id);
+            }
             return Err(EngineError::Other(error.to_string()));
         }
     };
-    let _ = deps
-        .workspace
-        .rename_chat(&chat_id, &format!("定时任务 · {}", task.name));
-    let prompt = run_prompt(task, &cwd, space_id.is_some());
+    if !reused {
+        let _ = deps
+            .workspace
+            .rename_chat(&chat_id, &format!("定时任务 · {}", task.name));
+        if task.thread_mode != ScheduledThreadMode::NewThread {
+            let _ = store.set_scheduled_task_chat(&task.id, Some(&chat_id));
+        }
+    }
+    let instruction = prompt_override.unwrap_or(task.prompt.as_str());
+    let prompt = run_prompt(task, instruction, &cwd, has_project);
     if let Err(error) = deps.doc_host.queue_scheduled_task(&chat_id, &prompt) {
         let reason = format!("无法启动执行会话：{error}");
         let _ = store.finish_scheduled_run(
@@ -205,7 +319,64 @@ pub async fn start_run(
         .ok_or_else(|| EngineError::Other(format!("scheduled run {} vanished", run.id)))
 }
 
-fn run_prompt(task: &ScheduledTask, cwd: &str, has_project: bool) -> String {
+/// Cut a fresh worktree for one run. An empty `base_ref` means the
+/// repository's default branch; `start_from_origin` prefers the remote ref
+/// and falls back to the local branch when the remote has none.
+async fn create_run_worktree(
+    deps: &BotDeps,
+    repo_path: &str,
+    task_name: &str,
+    base_ref: &str,
+    start_from_origin: bool,
+) -> Result<String, EngineError> {
+    let repo = Path::new(repo_path);
+    let base = base_ref.trim();
+    let base = if base.is_empty() {
+        deps.repos
+            .default_branch(repo)
+            .await
+            .unwrap_or_else(|| "HEAD".to_owned())
+    } else {
+        base.to_owned()
+    };
+    let hint = BranchName { namespace: "scheduled".into(), slug: worktree_slug(task_name) };
+    if start_from_origin && base != "HEAD" {
+        let remote = format!("origin/{base}");
+        match deps.repos.create_worktree_named(repo, &remote, &hint).await {
+            Ok(worktree) => return Ok(worktree.path),
+            Err(error) => {
+                tracing::debug!(target: "nia::scheduled", %error, "origin ref unavailable, using local branch");
+            }
+        }
+    }
+    deps.repos
+        .create_worktree_named(repo, &base, &hint)
+        .await
+        .map(|worktree| worktree.path)
+}
+
+fn worktree_slug(name: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = true;
+    for ch in name.chars() {
+        let lowered = ch.to_ascii_lowercase();
+        if lowered.is_ascii_alphanumeric() {
+            slug.push(lowered);
+            last_dash = false;
+        } else if !last_dash && slug.len() < 36 {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_owned();
+    if slug.is_empty() {
+        "scheduled-task".to_owned()
+    } else {
+        slug
+    }
+}
+
+fn run_prompt(task: &ScheduledTask, instruction: &str, cwd: &str, has_project: bool) -> String {
     let mut out = String::new();
     out.push_str("[定时任务] 这是定时任务按计划触发的一次自动执行，不是用户当场发的消息。\n");
     out.push_str(&format!("任务：{}\n", task.name));
@@ -220,7 +391,7 @@ fn run_prompt(task: &ScheduledTask, cwd: &str, has_project: bool) -> String {
     ));
     out.push_str("请直接执行下面的任务内容。这是无人值守运行，不要向用户提问，按最佳判断完成；完成后用简洁的中文给出本次执行的结果摘要。\n\n");
     out.push_str("<task_instruction>\n");
-    out.push_str(task.prompt.trim());
+    out.push_str(instruction.trim());
     out.push_str("\n</task_instruction>\n");
     out
 }
@@ -503,11 +674,12 @@ pub fn create_task(
     deps: &BotDeps,
     new: &NewScheduledTask,
 ) -> Result<ScheduledTask, EngineError> {
-    let task = deps
+    let mut task = deps
         .bot
         .store()
         .create_scheduled_task(new)
         .map_err(|error| EngineError::Other(error.to_string()))?;
+    super::scheduled_webhook::decorate_task(&mut task);
     deps.bot.notify();
     Ok(task)
 }
@@ -518,11 +690,12 @@ pub fn update_task(
     id: &str,
     patch: &ScheduledTaskPatch,
 ) -> Result<ScheduledTask, EngineError> {
-    let task = deps
+    let mut task = deps
         .bot
         .store()
         .update_scheduled_task(id, patch)
         .map_err(|error| EngineError::Other(error.to_string()))?;
+    super::scheduled_webhook::decorate_task(&mut task);
     deps.bot.notify();
     Ok(task)
 }
@@ -542,11 +715,12 @@ pub fn set_enabled(
     id: &str,
     enabled: bool,
 ) -> Result<ScheduledTask, EngineError> {
-    let task = deps
+    let mut task = deps
         .bot
         .store()
         .set_scheduled_task_enabled(id, enabled)
         .map_err(|error| EngineError::Other(error.to_string()))?;
+    super::scheduled_webhook::decorate_task(&mut task);
     deps.bot.notify();
     Ok(task)
 }
