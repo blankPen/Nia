@@ -42,7 +42,8 @@ pub fn install(host: &ScriptHost) {
         if !chat.is_empty() {
             params.insert("chatId".into(), Json::String(chat));
         }
-        engine::get().call("ReportFeedback", Json::Object(params)).await
+        let reply = engine::get().call("ReportFeedback", Json::Object(params)).await?;
+        Ok(Value::from_json(&reply.to_string()).unwrap_or(Value::Nil))
     });
 }
 
