@@ -131,6 +131,7 @@ local policy_extras = {
 	rp_notify_progress = ui.state("bots_tab_rp_notify_progress", false),
 	rp_notify_delivery = ui.state("bots_tab_rp_notify_delivery", true),
 	context_rotate = ui.state("bots_tab_context_rotate", 80),
+	auto_merge = ui.state("bots_tab_auto_merge", false),
 	heartbeat_dialog = ui.state("bots_tab_heartbeat_dialog", false),
 	hb_enabled = ui.state("bots_tab_hb_enabled", false),
 	hb_interval = ui.state("bots_tab_hb_interval", 30),
@@ -141,10 +142,6 @@ local policy_extras = {
 	hb_after_user = ui.state("bots_tab_hb_after_user", 5),
 	hb_max_suggestions = ui.state("bots_tab_hb_max_suggestions", 3),
 	hb_dedupe_days = ui.state("bots_tab_hb_dedupe_days", 7),
-	outcome_grant_dialog = ui.state("bots_tab_outcome_grant_dialog", false),
-	outcome_grant_project = ui.state("bots_tab_outcome_grant_project", ""),
-	outcome_grant_mode = ui.state("bots_tab_outcome_grant_mode", "observe"),
-	outcome_grant_revision = ui.state("bots_tab_outcome_grant_revision", 0),
 }
 
 local memory_dialog = ui.state("bots_tab_memory_dialog", false)
@@ -219,6 +216,7 @@ local function policy(): any
 			notifyProgress = policy_extras.rp_notify_progress:get(),
 			notifyDelivery = policy_extras.rp_notify_delivery:get(),
 		},
+		autoMergePr = policy_extras.auto_merge:get(),
 		heartbeat = {
 			enabled = policy_extras.hb_enabled:get(),
 			intervalMs = math.floor(policy_extras.hb_interval:get()) * 60000,
@@ -267,6 +265,7 @@ function M.load(bot_id: string)
 			usage_dialog:set(false)
 			report_dialog:set(false)
 			policy_extras.heartbeat_dialog:set(false)
+			policy_extras.auto_merge:set(false)
 			memory_dialog:set(false)
 			policy_extras.hb_enabled:set(false)
 			policy_extras.hb_interval:set(30)
@@ -314,6 +313,7 @@ function M.load(bot_id: string)
 			policy_extras.context_rotate:set(policy_extras.whole(p.contextRotatePercent, 80, 1, 100))
 			paused:set(bot.paused == true)
 			automatic:set(bot.paused ~= true)
+			policy_extras.auto_merge:set(p.autoMergePr == true)
 			memory_files:set(bot.memoryFiles or 0)
 			memory_lines:set(bot.memoryLines or 0)
 			avatar:set(bot.avatar or "")
@@ -656,24 +656,6 @@ local function project_cell(row: any): Node
 					end,
 				},
 				ds.IconButton {
-					icon = "shield-check",
-					label = ui.t("bots.settings.outcome_grant"):get(),
-					tooltip = ui.t("bots.settings.outcome_grant"):get(),
-					tone = "quiet",
-					size = "sm",
-					disabled = remote,
-					on_click = function()
-						policy_extras.outcome_grant_project:set(row.spaceId)
-						bots.call("GetOutcomeGrant", { botId = id:get(), spaceId = row.spaceId }):after(function(grant: any)
-							policy_extras.outcome_grant_mode:set(if grant and grant.mode then grant.mode else "observe")
-							policy_extras.outcome_grant_revision:set(if grant and grant.revision then grant.revision else 0)
-							policy_extras.outcome_grant_dialog:set(true)
-						end, function()
-							toast.show { title = ui.t("bots.settings.outcome_grant_failed"):get(), tone = "danger" }
-						end)
-					end,
-				},
-				ds.IconButton {
 					icon = "close-circle",
 					label = ui.t("bots.settings.project_remove"):get(),
 					tooltip = ui.t("bots.settings.project_remove"):get(),
@@ -732,45 +714,6 @@ local function project_cell(row: any): Node
 			},
 			},
 		},
-	}
-end
-
-function policy_extras.save_outcome_grant(mode: string)
-	local expires = os.time() + 3600
-	bots.call("SetOutcomeGrant", {
-		botId = id:get(),
-		spaceId = policy_extras.outcome_grant_project:get(),
-		mode = mode,
-		expectedRevision = policy_extras.outcome_grant_revision:get(),
-		expiresAt = expires,
-	}):after(function(grant: any)
-		policy_extras.outcome_grant_mode:set(if grant and grant.mode then grant.mode else mode)
-		policy_extras.outcome_grant_revision:set(if grant and grant.revision then grant.revision else 0)
-		toast.show { title = ui.t("bots.settings.outcome_grant_saved"):get(), tone = "positive" }
-	end, function()
-		toast.show { title = ui.t("bots.settings.outcome_grant_failed"):get(), tone = "danger" }
-	end)
-end
-
-function policy_extras.outcome_grant_dialog_view(): Node
-	return ds.Dialog {
-		open = policy_extras.outcome_grant_dialog,
-		title = ui.t("bots.settings.outcome_grant"):get(),
-		size = "sm",
-		ds.Text { ui.t("bots.settings.outcome_grant_hint"):get(), style = "caption", tone = "secondary" },
-		ui.column {
-			w_full = true,
-			gap = "$space.1",
-			ui.each({ { value = "observe" }, { value = "repair-conflicts" }, { value = "repair-checks" } }, function(option: any): Node
-				return ds.Button {
-					ui.t(`bots.settings.outcome_mode_{option.value}`):get(),
-					tone = if policy_extras.outcome_grant_mode:get() == option.value then "primary" else "ghost",
-					size = "sm",
-					on_click = function() policy_extras.save_outcome_grant(option.value) end,
-				}
-			end),
-		},
-		cancel = ui.t("bots.settings.cancel"):get(),
 	}
 end
 
@@ -3363,6 +3306,21 @@ function M.view(bot_id: string, open_file: ((path: string) -> ())?): Node
 				avatar_rows(),
 				agent_rows(),
 				item_rows(),
+				group(ui.t("bots.settings.group_merge"):get(), ui.column {
+					ds.Settings.Row {
+						icon = "shield-check",
+						label = ui.t("bots.settings.auto_merge_pr"):get(),
+						description = ui.t("bots.settings.auto_merge_pr_hint"):get(),
+						control = ds.Switch {
+							value = policy_extras.auto_merge,
+							label = ui.t("bots.settings.auto_merge_pr"):get(),
+							disabled = remote,
+							on_change = function()
+								save()
+							end,
+						},
+					},
+				}),
 				soul_rows(open_file),
 				access_rows(),
 				channel_rows(),
@@ -3392,7 +3350,6 @@ function M.view(bot_id: string, open_file: ((path: string) -> ())?): Node
 		frontdesk_dialog_view(),
 		usage_dialog_view(),
 		report_dialog_view(),
-		policy_extras.outcome_grant_dialog_view(),
 		policy_extras.heartbeat_dialog_view(),
 		memory_dialog_view(),
 	}

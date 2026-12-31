@@ -740,8 +740,7 @@
       "send_hint": "{key} to send",
       "submit": "Send",
       "sending": "Sending…",
-      "failed": "Not sent"
-,
+      "failed": "Not sent",
       "mark": "Mark",
       "mark_hint": "Comment on the selected text",
       "send_failed": "Mark not sent"
@@ -4591,13 +4590,6 @@
       "report_merge_window_hint": "Duplicate events for the same issue inside this window are sent once.",
       "report_policy": "Report policy",
       "report_policy_hint": "Which issue events wake the frontdesk model, and how duplicates merge.",
-      "outcome_grant": "Outcome automation grant",
-      "outcome_grant_hint": "Allow this project to verify outcomes and, if chosen, repair ordinary blocked work. One hour at a time.",
-      "outcome_grant_saved": "Outcome automation grant updated",
-      "outcome_grant_failed": "Couldn't update the outcome automation grant",
-      "outcome_mode_observe": "Observe only",
-      "outcome_mode_repair-conflicts": "Repair conflicts",
-      "outcome_mode_repair-checks": "Repair failed checks",
       "report_silent_progress": "Silent progress",
       "report_silent_progress_hint": "Update the task board without waking the model on start and progress events.",
       "report_wake_done": "Wake when done",
@@ -4608,7 +4600,10 @@
       "report_wake_waiting_hint": "Send an event turn when an issue needs a decision.",
       "report_policy_open": "Reports",
       "memory_last_used": "last recalled {at} · {reason}",
-      "memory_last_used_plain": "last recalled {at}"
+      "memory_last_used_plain": "last recalled {at}",
+      "group_merge": "Delivery",
+      "auto_merge_pr": "Allow auto-merging PRs",
+      "auto_merge_pr_hint": "When on, conflicting PRs are sent back to the worker to resolve; before merging, the LLM checks for risk and reports anything risky instead of merging."
     },
     "tickets_row": "Issues",
     "tasks": {
