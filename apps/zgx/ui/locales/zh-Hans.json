@@ -4192,6 +4192,14 @@
       "empty_body": "告诉 Bot 你要做什么，它会新建一个 Issue、挑一个项目、起一个工人会话。",
       "empty_action": "回到 Bot"
     },
+    "worker_left": {
+      "section": "工人会话",
+      "temporary": "临时",
+      "open": "在左侧会话打开",
+      "open_tooltip": "把该工人会话当作普通会话打开，可查看它的工作区文件与终端",
+      "close": "退出左侧会话",
+      "close_tooltip": "回到 Bot 主会话；工人会话不会留在会话列表里"
+    },
     "issues": {
       "tab": "Issues",
       "search": "搜索标识或标题...",

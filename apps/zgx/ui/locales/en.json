@@ -4192,6 +4192,14 @@
       "empty_body": "Tell a Bot what you want done and it opens an issue, picks the project and starts a worker.",
       "empty_action": "Go to the Bots"
     },
+    "worker_left": {
+      "section": "Worker",
+      "temporary": "Temporary",
+      "open": "Open in left session",
+      "open_tooltip": "Show this worker as a session of its own, with its workspace files and terminal",
+      "close": "Exit left session",
+      "close_tooltip": "Back to the Bot's main chat; the worker stays out of the session list"
+    },
     "issues": {
       "tab": "Issues",
       "search": "Search identifier or title...",

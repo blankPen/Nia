@@ -499,3 +499,105 @@ test("a Bot's main chat keeps one Tasks tab, migrated and deduplicated across op
 	expect(#tabs()).to_be(#old_tabs - 1)
 	expect(app:error()).to_be(nil)
 end)
+
+test("a worker opens on the left as a temporary session with its workspace and terminal", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:click("#bots-issue-tk-1")
+	app:frames(30)
+	local sessions = app:state("panel_sessions") :: any
+	local worker = nil
+	for _, tab in sessions["chat:a1"].tabs or {} do
+		if tab.kind == "worker" and tab.chat == "a2" then
+			worker = tab.id
+		end
+	end
+	expect(worker ~= nil).to_be(true)
+	expect(app:has(`#panel-tab-{worker}-open-left`)).to_be(true)
+	app:click(`#panel-tab-{worker}-open-left`)
+	app:frames(30)
+	-- (The worker chat is now the page's session, its own panel open.)
+	expect(app:state("shell_route_path")).to_be("/session/a2")
+	local left = app:state("panel_sessions") :: any
+	local files, terminal = nil, nil
+	for _, tab in (left["chat:a2"] or {}).tabs or {} do
+		if tab.kind == "files" then
+			files = tab.id
+		elseif tab.kind == "terminal" then
+			terminal = tab.id
+		end
+	end
+	expect(files ~= nil).to_be(true)
+	expect(terminal ~= nil).to_be(true)
+	expect(left["chat:a2"].active).to_be(files)
+	local panels = app:state("shell_panel_open") :: any
+	expect(panels["a2"]).to_be(true)
+	-- (One temporary row says whose worker it is; the session list itself
+	-- hasn't added any worker chat.)
+	expect(app:has("#sidebar-worker")).to_be(true)
+	expect(app:tree("#sidebar-worker")).to_contain("tk-1 · 修复登录超时")
+	local tree = app:tree(SIDE)
+	expect(tree).never.to_contain("Write the docs")
+	expect(tree).never.to_contain("Ship the release")
+	expect(tree).never.to_contain("Tidy the tests")
+	expect(tree).to_contain("Answer the review")
+	-- (Where the window would come back to is still the Bot's main chat.)
+	app:frames(10)
+	expect(app:state("shell_last_route")).to_be("/session/a1")
+	-- (Exiting returns to the Bot's main chat, the worker's tab in front in
+	-- its panel, and the temporary row gone.)
+	app:click("#sidebar-worker-close")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/session/a1")
+	expect(app:has("#sidebar-worker")).to_be(false)
+	local back = app:state("panel_sessions") :: any
+	expect(back["chat:a1"].active).to_be(worker)
+	expect(app:has('#panel-strip >> role:tab "tk-1 · 修复登录超时"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a worker on the left leaves with the page and never piles up in the sidebar", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:click("#bots-issue-tk-1")
+	app:frames(30)
+	local function quick_action(): string
+		local sessions = app:state("panel_sessions") :: any
+		for _, tab in sessions["chat:a1"].tabs or {} do
+			if tab.kind == "worker" and tab.chat == "a2" then
+				return `#panel-tab-{tab.id}-open-left`
+			end
+		end
+		return ""
+	end
+	local button = quick_action()
+	expect(button ~= "").to_be(true)
+	-- (Opened, closed, opened again: still one temporary row, no session added.)
+	app:click(button)
+	app:frames(30)
+	expect(app:has("#sidebar-worker")).to_be(true)
+	app:click("#sidebar-worker-close")
+	app:frames(30)
+	expect(app:has("#sidebar-worker")).to_be(false)
+	app:click(button)
+	app:frames(30)
+	expect(app:has("#sidebar-worker")).to_be(true)
+	-- (Going to another session leaves the worker's page; the row goes with it.)
+	app:click('#shell-sidebar >> role:button "Answer the review"')
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/session/b2")
+	expect(app:has("#sidebar-worker")).to_be(false)
+	app:click('#shell-sidebar >> role:button "Keeper"')
+	app:frames(30)
+	expect(app:has("#sidebar-worker")).to_be(false)
+	local tree = app:tree(SIDE)
+	expect(tree).never.to_contain("Write the docs")
+	expect(tree).never.to_contain("Ship the release")
+	expect(tree).never.to_contain("Tidy the tests")
+	-- (The worker's tab is still in the Bot's home panel, now the page's
+	-- worker tab just as before.)
+	expect(app:has('#panel-strip >> role:tab "tk-1 · 修复登录超时"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
