@@ -24,6 +24,25 @@ pub const BOT_SKILL_LIST: &str = "bot_skill_list";
 pub const BOT_SKILL_READ: &str = "bot_skill_read";
 pub const BOT_SKILL_INSTALL: &str = "bot_skill_install";
 pub const BOT_ASK_QUESTION: &str = "bot_ask_question";
+pub const BOT_SCHEDULE_CREATE: &str = "bot_schedule_create";
+pub const BOT_SCHEDULE_LIST: &str = "bot_schedule_list";
+pub const BOT_SCHEDULE_UPDATE: &str = "bot_schedule_update";
+pub const BOT_SCHEDULE_DELETE: &str = "bot_schedule_delete";
+pub const BOT_SCHEDULE_RUN: &str = "bot_schedule_run";
+pub const BOT_SCHEDULE_RUNS: &str = "bot_schedule_runs";
+
+/// The scheduled-task tools, which a heartbeat turn is never offered.
+pub fn is_schedule_tool(name: &str) -> bool {
+    matches!(
+        name,
+        BOT_SCHEDULE_CREATE
+            | BOT_SCHEDULE_LIST
+            | BOT_SCHEDULE_UPDATE
+            | BOT_SCHEDULE_DELETE
+            | BOT_SCHEDULE_RUN
+            | BOT_SCHEDULE_RUNS
+    )
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
@@ -332,6 +351,85 @@ pub fn bot_tools() -> Vec<ToolSpec> {
                 },
                 "required": ["source", "request"],
                 "additionalProperties": false
+            }),
+        ),
+        spec(
+            BOT_SCHEDULE_CREATE,
+            "按用户要求创建一个周期性定时任务：到点由系统在独立会话里自动执行 prompt，完成后结果以「[定时任务回报]」提示回到主会话（不会启动模型新一轮，也不是用户消息）。用户明确要求「每天/每隔多久/到点帮我做某件事」时才用；一次性的耗时工作仍用 bot_task_start。request 必须逐字引用本轮用户原话。创建成功后告诉用户任务 id、周期和下次触发时间。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "任务名称，一句话" },
+                    "prompt": { "type": "string", "description": "每次到点要执行的内容，写给执行代理的完整说明（目标、范围、交付什么）" },
+                    "everyMinutes": { "type": "integer", "minimum": 1, "maximum": 10080, "description": "固定间隔：每 N 分钟（1 分钟到 7 天）。与 time/runAt 三选一" },
+                    "time": { "type": "string", "description": "每天/每周固定本地时间 HH:MM（24 小时制）。与 everyMinutes/runAt 三选一" },
+                    "days": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 }, "description": "配合 time：0=周一 … 6=周日；省略表示每天" },
+                    "runAt": { "type": "string", "description": "只运行一次的时间，RFC3339 带时区，例如 2027-01-02T09:00:00+08:00" },
+                    "project": { "type": "string", "description": "可选：项目别名或 spaceId（见 bot_project_list / bot_board）；省略则在任务自己的目录里执行" },
+                    "request": { "type": "string", "description": "本轮用户要求创建/修改定时任务的完整原话，逐字复制" }
+                },
+                "required": ["name", "prompt", "request"]
+            }),
+        ),
+        spec(
+            BOT_SCHEDULE_LIST,
+            "列出这个 Bot 自己创建的定时任务：id、名称、启用状态、周期说明、下次触发时间、上次运行状态与摘要。只读，任何轮次都能看。",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        ),
+        spec(
+            BOT_SCHEDULE_UPDATE,
+            "修改或停用/启用这个 Bot 自己创建的定时任务：name、prompt、everyMinutes/time/days/runAt、project、enabled 按需给。request 必须逐字引用本轮用户原话。停用传 enabled=false，重新启用传 enabled=true（下次触发从启用时刻重新计算）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string", "description": "定时任务 id（st_…）" },
+                    "name": { "type": "string" },
+                    "prompt": { "type": "string" },
+                    "everyMinutes": { "type": "integer", "minimum": 1, "maximum": 10080 },
+                    "time": { "type": "string", "description": "本地 HH:MM" },
+                    "days": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 } },
+                    "runAt": { "type": "string", "description": "RFC3339" },
+                    "project": { "type": "string", "description": "换绑项目（别名或 spaceId）；传空字符串表示不绑定项目" },
+                    "enabled": { "type": "boolean", "description": "false 停用，true 启用" },
+                    "request": { "type": "string", "description": "本轮用户原话，逐字复制" }
+                },
+                "required": ["taskId", "request"]
+            }),
+        ),
+        spec(
+            BOT_SCHEDULE_DELETE,
+            "删除这个 Bot 自己创建的一个定时任务及其运行历史。request 必须逐字引用本轮用户要求删除的完整原话。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string" },
+                    "request": { "type": "string", "description": "本轮用户完整原话，逐字复制" }
+                },
+                "required": ["taskId", "request"]
+            }),
+        ),
+        spec(
+            BOT_SCHEDULE_RUN,
+            "立即试运行一次这个 Bot 自己的定时任务（不影响原定周期和下次触发时间）。request 必须逐字引用本轮用户要求立即运行的原话。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string" },
+                    "request": { "type": "string", "description": "本轮用户完整原话，逐字复制" }
+                },
+                "required": ["taskId", "request"]
+            }),
+        ),
+        spec(
+            BOT_SCHEDULE_RUNS,
+            "查看这个 Bot 自己的某个定时任务最近的运行记录（时间、触发方式、状态、结果摘要或失败原因）。只读。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                },
+                "required": ["taskId"]
             }),
         ),
         spec(

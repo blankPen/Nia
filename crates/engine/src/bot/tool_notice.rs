@@ -108,6 +108,24 @@ pub(crate) fn action_label(name: &str, input: &Value) -> String {
         "bot_request_plan" => "规划本轮请求".into(),
         "bot_request_materialize" => "把请求规划物化成 Issue".into(),
         "bot_heartbeat_submit" => "提交心跳结果".into(),
+        "bot_schedule_create" => match arg_str(input, "name").or_else(|| arg_str(input, "title")) {
+            Some(name) => format!("创建定时任务「{}」", clip(name, 30)),
+            None => "创建定时任务".into(),
+        },
+        "bot_schedule_update" => match arg_str(input, "taskId").or_else(|| arg_str(input, "id")) {
+            Some(id) => format!("修改定时任务 {id}"),
+            None => "修改定时任务".into(),
+        },
+        "bot_schedule_delete" => match arg_str(input, "taskId").or_else(|| arg_str(input, "id")) {
+            Some(id) => format!("删除定时任务 {id}"),
+            None => "删除定时任务".into(),
+        },
+        "bot_schedule_list" => "查询定时任务".into(),
+        "bot_schedule_runs" => "查询定时任务运行记录".into(),
+        "bot_schedule_run" => match arg_str(input, "taskId").or_else(|| arg_str(input, "id")) {
+            Some(id) => format!("立即运行定时任务 {id}"),
+            None => "立即运行定时任务".into(),
+        },
         "bot_ask_question" => match arg_str(input, "question") {
             Some(question) => format!("向用户提问「{}」", clip(question, 24)),
             None => "向用户提问".into(),

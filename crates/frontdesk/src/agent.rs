@@ -187,6 +187,10 @@ impl Agent {
         let mut tools = bot_tools();
         if context.source != "heartbeat" {
             tools.retain(|tool| tool.name != crate::tools::BOT_HEARTBEAT_SUBMIT);
+        } else {
+            // A heartbeat only summarizes and suggests; creating, editing or
+            // running scheduled tasks is not its to do.
+            tools.retain(|tool| !crate::tools::is_schedule_tool(&tool.name));
         }
         let mut transcript: Vec<Message> = Vec::new();
         let mut usage = Usage::default();

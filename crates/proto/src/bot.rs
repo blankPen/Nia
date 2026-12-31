@@ -1651,6 +1651,41 @@ impl ScheduleSpec {
         }
     }
 
+    /// A short human description of the schedule, in local time, as the Bot
+    /// tools report it back to the person.
+    pub fn describe(&self) -> String {
+        match self {
+            ScheduleSpec::Interval { every_minutes } => {
+                let minutes = *every_minutes;
+                if minutes >= 24 * 60 && minutes % (24 * 60) == 0 {
+                    format!("每 {} 天", minutes / (24 * 60))
+                } else if minutes >= 60 && minutes % 60 == 0 {
+                    format!("每 {} 小时", minutes / 60)
+                } else {
+                    format!("每 {minutes} 分钟")
+                }
+            }
+            ScheduleSpec::Daily { time, days } => {
+                if days.is_empty() {
+                    format!("每天 {time}")
+                } else {
+                    let names: Vec<&str> = days
+                        .iter()
+                        .map(|day| {
+                            ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+                                [(*day as usize) % 7]
+                        })
+                        .collect();
+                    format!("每{} {time}", names.join("、"))
+                }
+            }
+            ScheduleSpec::Once { run_at } => {
+                format!("一次性 {}", crate::local_time::local_display(*run_at))
+            }
+            ScheduleSpec::Webhook { .. } => "Webhook 触发".to_owned(),
+        }
+    }
+
     /// The first run strictly after `from`. Webhook tasks have no slot.
     ///
     /// Intervals count elapsed time from `from` (so DST changes don't shift
@@ -1768,6 +1803,10 @@ pub struct ScheduledTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ScheduledModelSelection>,
     pub schedule: ScheduleSpec,
+    /// The Bot that created this task from its main chat, if any. A Bot only
+    /// sees and manages its own tasks; the person's form leaves it `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
     /// The webhook endpoint as shown to the user (webhook tasks only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook: Option<ScheduledTaskWebhook>,
@@ -1841,6 +1880,15 @@ mod tests {
             serde_json::from_str(r#"{"kind":"once","runAt":"2026-12-31T09:00:00Z"}"#).unwrap();
         assert!(matches!(once, ScheduleSpec::Once { .. }));
         assert!(once.validate().is_ok());
+        assert_eq!(interval.describe(), "每 30 分钟");
+        assert_eq!(ScheduleSpec::Interval { every_minutes: 90 }.describe(), "每 90 分钟");
+        assert_eq!(ScheduleSpec::Interval { every_minutes: 120 }.describe(), "每 2 小时");
+        assert_eq!(ScheduleSpec::Interval { every_minutes: 2880 }.describe(), "每 2 天");
+        assert_eq!(daily.describe(), "每周一、周三、周五 09:30");
+        assert_eq!(
+            ScheduleSpec::Daily { time: "08:00".into(), days: vec![] }.describe(),
+            "每天 08:00"
+        );
         assert!(once.next_after(DateTime::parse_from_rfc3339("2026-12-31T08:00:00Z").unwrap().with_timezone(&Utc)).is_some());
         assert!(once.next_after(DateTime::parse_from_rfc3339("2026-12-31T10:00:00Z").unwrap().with_timezone(&Utc)).is_none());
         let webhook: ScheduleSpec = serde_json::from_str(

@@ -5453,6 +5453,102 @@ impl RpcService for EngineRpc {
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&serde_json::json!(task))
             }
+            methods::BOT_SCHEDULE_CREATE => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                // Only the actual user turn may authorize creating a schedule;
+                // a notice, heartbeat or the model's own words never can.
+                if let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() {
+                    let quote = params
+                        .get("request")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default();
+                    self.verified_turn(&chat, quote)?;
+                }
+                let task = crate::bot::scheduled_tools::create(&deps, &bot_id, &params)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&crate::bot::scheduled_tools::task_view(&task))
+            }
+            methods::BOT_SCHEDULE_LIST => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let tasks = crate::bot::scheduled_tools::list(&deps, &bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let rows: Vec<serde_json::Value> = tasks
+                    .iter()
+                    .map(crate::bot::scheduled_tools::task_view)
+                    .collect();
+                RpcReply::value(&serde_json::json!(rows))
+            }
+            methods::BOT_SCHEDULE_UPDATE => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                if let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() {
+                    let quote = params
+                        .get("request")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default();
+                    self.verified_turn(&chat, quote)?;
+                }
+                let task_id = bot_str(&params, "taskId")?;
+                let task = crate::bot::scheduled_tools::update(&deps, &bot_id, &task_id, &params)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&crate::bot::scheduled_tools::task_view(&task))
+            }
+            methods::BOT_SCHEDULE_DELETE => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                if let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() {
+                    let quote = params
+                        .get("request")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default();
+                    self.verified_turn(&chat, quote)?;
+                }
+                let task_id = bot_str(&params, "taskId")?;
+                let deleted = crate::bot::scheduled_tools::delete(&deps, &bot_id, &task_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
+            }
+            methods::BOT_SCHEDULE_RUN => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                if let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() {
+                    let quote = params
+                        .get("request")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default();
+                    self.verified_turn(&chat, quote)?;
+                }
+                let task_id = bot_str(&params, "taskId")?;
+                let run = crate::bot::scheduled_tools::run_now(&deps, &bot_id, &task_id)
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&crate::bot::scheduled_tools::run_view(&run))
+            }
+            methods::BOT_SCHEDULE_RUNS => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                let task_id = bot_str(&params, "taskId")?;
+                let limit = params
+                    .get("limit")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(20)
+                    .min(100) as u32;
+                let runs = crate::bot::scheduled_tools::runs(&deps, &bot_id, &task_id, limit)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let rows: Vec<serde_json::Value> = runs
+                    .iter()
+                    .map(crate::bot::scheduled_tools::run_view)
+                    .collect();
+                RpcReply::value(&serde_json::json!(rows))
+            }
             methods::WATCH_SCHEDULED_TASKS if wants_changes(&params) => Ok(RpcReply::Stream(
                 keyed_changes_stream(self.bot_host()?.watch_scheduled_tasks(), "id"),
             )),
@@ -5527,6 +5623,7 @@ impl RpcService for EngineRpc {
                         schedule,
                         webhook_secret: opt("webhookSecret"),
                         enabled,
+                        bot_id: None,
                     },
                 )
                 .map_err(|error| RpcError::Failed(error.to_string()))?;

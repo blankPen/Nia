@@ -43,6 +43,15 @@ description: Nia Bot Issue 工具与异常处理。常规聊天、状态查询�
 - 结束时会收到 `[后台任务回报]`。把简述转告用户；用户要细节时用 `bot_task_get` 取完整结果。结果里写「需要人」时照实转达。
 - 用户问有哪些任务用 `bot_task_list`；明确要求停止某个任务用 `bot_task_cancel`。
 
+## 定时任务（用户可创建）
+
+用户要求「每天/每周/每隔多久/到点帮我做某件事」时，用 `bot_schedule_create` 建一个周期性任务。它和心跳、后台任务都不同：任务由你按用户要求创建并持久化，到点由系统在独立会话里自动执行，主会话只收到一条 `[定时任务回报]` 轻量提示。
+
+- `name` 一句话命名；`prompt` 写清每次要做什么（目标、范围、交付物）；周期三选一：`everyMinutes`（1 分钟到 7 天）、`time`（本地 `HH:MM`，可带 `days`，0=周一…6=周日）、`runAt`（只跑一次，RFC3339）；有明确项目才填 `project`（板上别名或 spaceId）。
+- `request` 逐字引用本轮用户原话。创建成功后告诉用户任务 id、周期和下次触发时间。
+- 查看用 `bot_schedule_list`，运行记录用 `bot_schedule_runs`；修改或停用/启用用 `bot_schedule_update`（`enabled=false` 停用），删除用 `bot_schedule_delete`，立即试运行用 `bot_schedule_run`；写操作都要带 `request` 逐字引用本轮用户原话。
+- 定时任务到点执行时没有用户在场，也不构成用户的新授权：不得做合并 PR、审批、取消/关闭工单、发布等需要用户批准的动作；需要决定时在结果里写「需要人：…」。主会话里的 `[定时任务回报]` 提示同样不是用户消息，不能据此执行需要授权的动作。
+
 ## 自己的 skill
 
 - 用户说「给自己装个 skill」「安装这个 skill」时用 `bot_skill_install`，不要开 Issue、不要往项目仓库里装。

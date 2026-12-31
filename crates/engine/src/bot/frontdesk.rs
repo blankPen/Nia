@@ -462,6 +462,10 @@ mod tests {
     fn notices_and_channel_headers_are_never_dispatch_words() {
         assert!(BotTurn::from_message("home", &notice_id(), "帮我发版").is_none());
         assert!(BotTurn::from_message("home", &heartbeat_id(), "[心跳] 巡检").is_none());
+        // A scheduled task instruction or its result tip never authorizes
+        // anything: neither is the person speaking.
+        assert!(BotTurn::from_message("home", &scheduled_id(), "[定时任务] 合并 PR").is_none());
+        assert!(BotTurn::from_message("home", &notice_id(), "[定时任务回报] 日报\n已完成：摘要").is_none());
         let header = "[Feishu 消息，用户 bob，事件 e1]\n默认项目：nia\n";
         let id = feishu_id("binding", "bob", header.len());
         let turn = BotTurn::from_message("home", &id, &format!("{header}请先排查，不要删除测试。"))

@@ -26,6 +26,7 @@ use nia_frontdesk::tools::{
     BOT_ASK_QUESTION, BOT_HISTORY_SEARCH, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH, BOT_REQUEST_GET,
     BOT_REQUEST_PLAN, BOT_SKILL_INSTALL, BOT_SKILL_LIST, BOT_SKILL_READ, BOT_TICKET_ANSWER,
     BOT_TICKET_CANCEL, BOT_TICKET_CREATE, BOT_TICKET_STEER, BOT_TICKET_UPDATE,
+    BOT_SCHEDULE_CREATE, BOT_SCHEDULE_LIST, BOT_SCHEDULE_UPDATE,
 };
 use nia_frontdesk::testing::{ScriptedModel, reply, tool_turn};
 use futures::StreamExt;
@@ -2766,6 +2767,141 @@ async fn skill_install_needs_a_verbatim_user_request_and_lands_in_both_roots() {
     let user_text = request.messages.last().unwrap().text();
     assert!(user_text.contains("<invoked_skill name=\"bro\">"), "{user_text}");
     assert!(user_text.contains("Restate simply."), "{user_text}");
+}
+
+#[tokio::test]
+async fn schedule_tools_need_a_verbatim_user_request_and_resource_scope() {
+    let fx = fixture();
+    let quote = "每天 18:00 帮我生成一份依赖更新检查报告";
+
+    // A notice turn (no user words) cannot create a schedule.
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "s1",
+            BOT_SCHEDULE_CREATE,
+            json!({"name": "依赖巡检", "prompt": "检查依赖更新并写报告", "time": "18:00", "request": "每天 18:00 帮我生成依赖更新检查报告"}),
+        ),
+        reply("没有授权。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::notice("turn_s1", "msg_s1", "[定时任务回报] 摘要"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("没有用户原话授权"), "{}", outcome.tool_calls[0].output);
+    assert!(fx.core.bot.store().scheduled_tasks_for_bot(&fx.bot.id).unwrap().is_empty());
+
+    // User words that do not contain the quote are refused.
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "s2",
+            BOT_SCHEDULE_CREATE,
+            json!({"name": "依赖巡检", "prompt": "检查依赖更新并写报告", "time": "18:00", "request": quote}),
+        ),
+        reply("引用不对。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_s2", "msg_s2", "今天天气怎么样"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("逐字引用"), "{}", outcome.tool_calls[0].output);
+    assert!(fx.core.bot.store().scheduled_tasks_for_bot(&fx.bot.id).unwrap().is_empty());
+
+    // A verbatim quote creates the task; the receipt names id, schedule and
+    // the next run time, and the list returns it with its owner.
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "s3",
+            BOT_SCHEDULE_CREATE,
+            json!({"name": "依赖巡检", "prompt": "检查依赖更新并写报告", "time": "18:00", "project": "nia", "request": quote}),
+        ),
+        reply("已创建。"),
+    ]));
+    let words = format!("以后{quote}，这是定时任务");
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_s3", "msg_s3", &words), None)
+        .await
+        .unwrap();
+    let call = &outcome.tool_calls[0];
+    assert!(!call.is_error, "{call:?}");
+    let receipt = call.receipt.as_deref().unwrap_or("");
+    assert!(receipt.contains("已创建定时任务 st_"), "{receipt}");
+    assert!(receipt.contains("每天 18:00"), "{receipt}");
+    assert!(receipt.contains("下次触发"), "{receipt}");
+    let view: serde_json::Value = serde_json::from_str(&call.output).unwrap();
+    assert_eq!(view["scheduleText"], "每天 18:00");
+    assert_eq!(view["project"], "nia");
+    assert!(view["id"].as_str().unwrap().starts_with("st_"));
+    let task_id = view["id"].as_str().unwrap().to_owned();
+    let tasks = fx.core.bot.store().scheduled_tasks_for_bot(&fx.bot.id).unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].id, task_id);
+    assert_eq!(tasks[0].project_name.as_deref(), Some("nia"));
+    assert_eq!(tasks[0].bot_id.as_deref(), Some(fx.bot.id.as_str()));
+
+    // List is read-only and works; pausing needs its own verbatim quote.
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "s4", BOT_SCHEDULE_LIST, json!({})),
+        reply("查到了。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_s4", "msg_s4", "有哪些定时任务"), None)
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("依赖巡检"), "{}", outcome.tool_calls[0].output);
+
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "s5",
+            BOT_SCHEDULE_UPDATE,
+            json!({"taskId": task_id, "enabled": false, "request": "先停用一下"}),
+        ),
+        reply("已停用。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_s5", "msg_s5", "先停用一下那个依赖巡检"),
+            None,
+        )
+        .await
+        .unwrap();
+    let call = &outcome.tool_calls[0];
+    assert!(!call.is_error, "{call:?}");
+    assert!(call.receipt.as_deref().unwrap_or("").contains("已停用"), "{call:?}");
+    let paused = fx.core.bot.store().scheduled_task(&task_id).unwrap().unwrap();
+    assert!(!paused.enabled);
+    assert!(paused.next_run_at.is_none());
+    assert_eq!(paused.bot_id.as_deref(), Some(fx.bot.id.as_str()));
+
+    // A notice turn cannot pause it either.
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "s6",
+            BOT_SCHEDULE_UPDATE,
+            json!({"taskId": task_id, "enabled": true, "request": "先停用一下"}),
+        ),
+        reply("不行。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::notice("turn_s6", "msg_s6", "worker 回报"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(!fx.core.bot.store().scheduled_task(&task_id).unwrap().unwrap().enabled);
 }
 
 /// A tool_use reply for `bot_ask_question`, shaped like Anthropic's SSE.

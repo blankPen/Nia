@@ -37,6 +37,7 @@ pub mod reconcile;
 pub mod rotate;
 pub mod scheduler;
 pub mod scheduled;
+pub mod scheduled_tools;
 pub mod scheduled_webhook;
 pub mod service;
 pub mod skills;
