@@ -156,12 +156,13 @@ nia-zgx-pixels = { path = "pixels" }
 # The app's macOS appearance (`appearance`): the same objc2 zgx builds on.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSHTTPCookie", "NSObject", "NSUUID"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSHTTPCookie", "NSObject", "NSUUID", "NSGeometry", "objc2-core-foundation"] }
 # Writing imported cookies into the in-app browser's WKWebsiteDataStore
 # (src/browser_cookies.rs), the same store zgx-desktop opens for a profile.
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "WKHTTPCookieStore", "WKWebsiteDataStore"] }
-# A detent's trackpad tap (src/haptics.rs), as the shipping app's.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSHapticFeedback"] }
+# A detent's trackpad tap (src/haptics.rs), as the shipping app's; the
+# terminal's drag monitor (src/terminal.rs) reads its mouse events.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSHapticFeedback", "NSEvent", "NSView", "NSWindow"] }
 # Appshots (src/appshots/macos.rs, the shipping app's capture, ported): its
 # CoreGraphics window list and capture, Carbon hot key, AX walk and blocks.
 # (A block is a completion handler the system copies: `block2`'s, whose

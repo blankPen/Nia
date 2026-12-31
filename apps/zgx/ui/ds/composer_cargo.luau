@@ -31,6 +31,7 @@
 local Icon = require("@self/icon")
 local HoverCard = require("@self/hover_card")
 local Mark = require("@self/mark")
+local MarkCard = require("@self/mark_card")
 local FileIcon = require("@self/file_icons")
 local FadeText = require("@self/fade_text")
 local control = require("@self/control")
@@ -39,8 +40,9 @@ local motion = require("@self/motion")
 
 local M = {}
 
--- ("comment": a review comment left on a file.)
-export type Kind = "image" | "file" | "text" | "annotation" | "comment" | "appshot"
+-- ("comment": a review comment left on a file; "mark": a passage marked
+-- with a comment, to go with the message when it is sent.)
+export type Kind = "image" | "file" | "text" | "annotation" | "comment" | "appshot" | "mark"
 export type Item = {
 	id: string,
 	kind: Kind,
@@ -61,6 +63,9 @@ export type Item = {
 	html: string?,
 	-- A quoted passage, whole: its card shows it.
 	quote: string?,
+	-- A mark (ds/marks `Mark`): the passage and the comment on it, whole,
+	-- for its card under the pointer.
+	mark: any?,
 	-- An Appshot (screens/chat/appshots): its picture is `src`, its app's
 	-- icon `icon`; what the host writes of it rides in `appshot`.
 	icon: string?,
@@ -489,6 +494,8 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 		glyph = Icon { name = "cursor", size = glyph_size - 2 }
 	elseif item.kind == "comment" then
 		glyph = Icon { name = "chat-round-line", size = glyph_size - 2 }
+	elseif item.kind == "mark" then
+		glyph = Icon { name = "tag", size = glyph_size - 2 }
 	elseif item.kind == "appshot" then
 		-- An Appshot: a small picture of the window, its app's icon on its
 		-- corner (the shipping app's tile, at a chip's size).
@@ -528,7 +535,7 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 	-- An element picked on a page (the browser panel's): its number and
 	-- page over its note or words, its card under the pointer, no click.
 	local pick = item.kind == "annotation" and item.element ~= nil
-	local opens = props.on_open ~= nil and not pick
+	local opens = props.on_open ~= nil and not pick and item.kind ~= "mark"
 	-- The slot: the glyph, or the ring, or the warning.
 	local slot = ui.div {
 		w = if item.kind == "appshot" then APPSHOT_W else SLOT,
@@ -554,7 +561,11 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 		end
 		return now.meta or ""
 	end
-	local card: Node? = if pick then pick_card(item.annotation) elseif item.kind == "comment" then comment_card(item) else nil
+	local card: Node? = if pick
+		then pick_card(item.annotation)
+		elseif item.kind == "comment" then comment_card(item)
+		elseif item.kind == "mark" then MarkCard.Hover(item.mark)
+		else nil
 	local function title(): string
 		local now = row:get()
 		if pick then
