@@ -1081,6 +1081,7 @@ pub enum OutcomeControl {
     Cancel,
     Reopen,
     AmendGoal { brief: String, done_means: String },
+    ResolveAction { attempt_key: String, note: String },
 }
 
 /// Live worker-session facts shown alongside a ticket.

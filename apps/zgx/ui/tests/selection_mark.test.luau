@@ -1,0 +1,270 @@
+-- Selecting text in a file (ds/code_editor inside ds/file_viewer, on the
+-- panel's files tab) and in a terminal's output (screens/panel/terminal):
+-- the same floating bar ("Quote" / "Mark", ds/selection_mark) opens on a
+-- selection, quote puts the passage in the composer, mark opens the bubble
+-- for a comment and sends it as a message whose card (ds/user_message) names
+-- its source (`path:line` or `terminal:<id> · <title>`), quotes the passage
+-- and shows the comment. On ui/panel_fixture.luau (its stub terminal and
+-- commands for the offscreen pictures) and ui/selection_mark_fixture.luau
+-- (the cards as the conversation draws them).
+
+local CODE = table.concat({
+	"function(x: number): number return x * 2 end -- line 2",
+	"local value3 = function(x: number): number return x * 3 end -- line 3",
+}, "\n")
+
+local function eventually(app: any, ok: () -> boolean, ms: number?): boolean
+	for _ = 1, math.ceil((ms or 15000) / 50) do
+		if ok() then
+			return true
+		end
+		app:wait('"never shown, only waited past"', { timeout_ms = 50 })
+	end
+	return ok()
+end
+
+local function open_panel(): any
+	local app = mount("panel_fixture.luau")
+	app:resize(900, 640)
+	app:frames(10)
+	expect(app:error()).to_be(nil)
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	return app
+end
+
+local function open_code(): any
+	local app = open_panel()
+	app:set_state("test_open_path", "code.luau")
+	app:command("test.open_file")
+	expect(eventually(app, function(): boolean
+		return app:has("#code-selection-mark-bar") or app:has('role:textbox "code.luau"')
+	end)).to_be(true)
+	app:frames(10)
+	return app
+end
+
+local function select_code(app: any, range: string)
+	app:set_state("test_code_sel", range)
+	app:command("test.select_code")
+	expect(app:wait("#code-selection-mark-bar", { timeout_ms = 5000 })).to_be(true)
+	app:frames(3)
+end
+
+local function open_terminal(): any
+	local app = open_panel()
+	app:set_state("test_term_output", "error: failed to connect to relay at 127.0.0.1:28654\nretrying in 2s (attempt 3 of 5)\n")
+	app:command("test.show_terminal")
+	expect(app:wait("#stub-terminal", { timeout_ms = 15000 })).to_be(true)
+	app:frames(5)
+	return app
+end
+
+local function select_terminal(app: any, mode: string?, draft: string?, title: string?)
+	app:set_state("test_term_text", "failed to connect to relay")
+	app:set_state("test_term_x", 260)
+	app:set_state("test_term_y", 52)
+	app:set_state("test_term_mode", mode or "bar")
+	app:set_state("test_term_draft", draft or "")
+	app:set_state("test_term_title", title or "")
+	app:command("test.select_terminal")
+	app:frames(5)
+end
+
+test("selection mark: a mark is written, read back, and labeled by its source", function()
+	local app = mount("selection_mark_fixture.luau")
+	app:resize(900, 700)
+	app:frames(10)
+	app:command("test.mark_roundtrip")
+	app:frames(3)
+	local c = app:state("test_mark_checks")
+	expect(c.file_label).to_be("src/app.rs:12-14")
+	expect(c.file_only).to_be("src/app.rs:12")
+	expect(c.term_label).to_be("terminal:term-1 · dev server")
+	expect(c.term_only).to_be("terminal:term-1")
+	expect(string.sub(c.file_message, 1, 17)).to_be("Marked passages:\n")
+	expect(c.file_back ~= nil).to_be(true)
+	expect(c.file_back.kind).to_be("file")
+	expect(c.file_back.label).to_be("src/app.rs:12-14")
+	expect(c.file_back.text).to_be("let x = 1;\nlet y = 2;")
+	expect(c.file_back.comment).to_be("why this?")
+	expect(c.term_back ~= nil).to_be(true)
+	expect(c.term_back.kind).to_be("terminal")
+	expect(c.term_back.label).to_be("terminal:term-1 · dev server")
+	expect(c.term_back.text).to_be("error\nagain")
+	expect(c.term_back.comment).to_be("cache first?")
+	-- Anything else in the transcript is not a mark.
+	expect(c.plain).to_be(true)
+	expect(c.broken).to_be(true)
+	-- The quote carries the source as who said it.
+	expect(c.quote.who).to_be("src/app.rs:3")
+	expect(c.quote.text).to_be("let z = 0;")
+	expect(app:error()).to_be(nil)
+end)
+
+test("selection mark: selecting code in a file shows Quote and Mark, and Quote puts the passage in the composer", function()
+	local app = open_code()
+	select_code(app, "85,209")
+	expect(app:tree("#code-selection-mark-bar")).to_contain('button "Quote the selection in your message"')
+	expect(app:tree("#code-selection-mark-bar")).to_contain('button "Comment on the selected text"')
+	-- Quote: the passage as a chip of the composer, its source as who.
+	app:click("#selection-mark-quote")
+	expect(eventually(app, function(): boolean
+		return #(app:state("chat.composer.cargo") or {}) == 1
+	end)).to_be(true)
+	local cargo = app:state("chat.composer.cargo") or {}
+	expect(cargo[1].kind).to_be("annotation")
+	expect(cargo[1].who).to_be("code.luau:2-3")
+	expect(cargo[1].quote).to_be(CODE)
+	-- The float is gone once the selection is spent.
+	expect(app:has("#code-selection-mark-bar")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("selection mark: Mark in a file opens the comment bubble and sends the card's message with path and lines", function()
+	local app = open_code()
+	select_code(app, "85,209")
+	app:click("#selection-mark-mark")
+	expect(app:wait("#code-selection-mark-bubble", { timeout_ms = 5000 })).to_be(true)
+	app:frames(3)
+	local bubble = app:tree("#code-selection-mark-bubble")
+	expect(bubble).to_contain("Marked comment")
+	expect(bubble).to_contain("code.luau:2-3")
+	expect(bubble).to_contain("function(x: number): number return x * 2 end")
+	expect(app:error()).to_be(nil)
+	-- Cancel closes it and brings the bar back.
+	app:click('#code-selection-mark-bubble >> role:button "Cancel"')
+	expect(app:wait("#code-selection-mark-bar", { timeout_ms = 5000 })).to_be(true)
+	expect(app:has("#code-selection-mark-bubble")).to_be(false)
+	-- Mark again, write a comment, send.
+	app:click("#selection-mark-mark")
+	expect(app:wait("#code-selection-mark-bubble", { timeout_ms = 5000 })).to_be(true)
+	app:set_state("ds.selection_mark.draft", "为什么这里要包一个函数？")
+	app:frames(3)
+	app:click('#code-selection-mark-bubble >> role:button "Send"')
+	expect(eventually(app, function(): boolean
+		return not app:has("#code-selection-mark-bubble")
+	end)).to_be(true)
+	expect(app:has("#code-selection-mark-bar")).to_be(false)
+	-- The mark went to the composer (the last-resort draft in a panel
+	-- without a chat page): the message the agent reads, and the card reads.
+	local text = app:state("chat.composer.text") or ""
+	expect(text).to_contain("Marked passages:")
+	expect(text).to_contain("- from: code.luau:2-3")
+	expect(text).to_contain("  kind: file")
+	expect(text).to_contain("function(x: number): number return x * 2 end -- line 2")
+	expect(text).to_contain("local value3 = function(x: number): number return x * 3 end -- line 3")
+	expect(text).to_contain("    为什么这里要包一个函数？")
+	expect(text).to_be(table.concat({
+		"Marked passages:",
+		"- from: code.luau:2-3",
+		"  kind: file",
+		"  quoted:",
+		"    " .. string.gsub(CODE, "\n", "\n    "),
+		"  comment:",
+		"    为什么这里要包一个函数？",
+	}, "\n"))
+	expect(app:error()).to_be(nil)
+end)
+
+test("selection mark: selecting terminal output shows Quote and Mark, and a mark names the terminal", function()
+	local app = open_terminal()
+	select_terminal(app, "bar", "", "dev server")
+	expect(app:wait("#terminal-selection-mark-bar", { timeout_ms = 5000 })).to_be(true)
+	expect(app:tree("#terminal-selection-mark-bar")).to_contain('button "Quote the selection in your message"')
+	expect(app:tree("#terminal-selection-mark-bar")).to_contain('button "Comment on the selected text"')
+	-- Quote: the output with the terminal as its source.
+	app:click("#selection-mark-quote")
+	expect(eventually(app, function(): boolean
+		return #(app:state("chat.composer.cargo") or {}) == 1
+	end)).to_be(true)
+	local cargo = app:state("chat.composer.cargo") or {}
+	expect(cargo[1].who).to_be("terminal:term-1 · dev server")
+	expect(cargo[1].quote).to_be("failed to connect to relay")
+	expect(app:has("#terminal-selection-mark-bar")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("selection mark: streaming output keeps the terminal bubble where it is, and sending marks the terminal", function()
+	local app = open_terminal()
+	select_terminal(app, "bubble", "为什么重连不先走本地缓存？", "dev server")
+	expect(app:wait("#terminal-selection-mark-bubble", { timeout_ms = 5000 })).to_be(true)
+	app:frames(3)
+	local bubble = app:tree("#terminal-selection-mark-bubble")
+	expect(bubble).to_contain("Marked comment")
+	expect(bubble).to_contain("terminal:term-1 · dev server")
+	expect(bubble).to_contain("failed to connect to relay")
+	local before = app:state("ds.selection_mark.terminal")
+	local tab = before.tab1
+	expect(tab ~= nil).to_be(true)
+	expect(tab.mode).to_be("bubble")
+	expect(tab.text).to_be("failed to connect to relay")
+	-- More output arrives: rows appended to the terminal, the pane redrawn.
+	for _ = 1, 4 do
+		app:command("test.stream_terminal")
+		app:frames(3)
+	end
+	expect(app:tree("#stub-terminal")).to_contain("error: failed to connect to relay")
+	expect(app:state("test_term_output")).to_contain("line 5 of build output")
+	expect(app:has("#terminal-selection-mark-bubble")).to_be(true)
+	expect(app:has("#terminal-selection-mark-bar")).to_be(false)
+	local after = app:state("ds.selection_mark.terminal").tab1
+	expect(after.mode).to_be("bubble")
+	expect(after.text).to_be("failed to connect to relay")
+	expect(after.x).to_be(tab.x)
+	expect(after.y).to_be(tab.y)
+	-- The comment is still what was typed; Cancel returns to the bar.
+	expect(app:state("ds.selection_mark.draft")).to_be("为什么重连不先走本地缓存？")
+	-- Send: the mark goes out as its own message naming the terminal.
+	app:set_state("ds.selection_mark.draft", "重连为什么先打日志再回退？")
+	app:frames(3)
+	app:click('#terminal-selection-mark-bubble >> role:button "Send"')
+	expect(eventually(app, function(): boolean
+		return not app:has("#terminal-selection-mark-bubble")
+	end)).to_be(true)
+	local text = app:state("chat.composer.text") or ""
+	expect(text).to_contain("Marked passages:")
+	expect(text).to_contain("- from: terminal:term-1 · dev server")
+	expect(text).to_contain("  kind: terminal")
+	expect(text).to_contain("    failed to connect to relay")
+	expect(text).to_contain("    重连为什么先打日志再回退？")
+	expect(text).to_be(table.concat({
+		"Marked passages:",
+		"- from: terminal:term-1 · dev server",
+		"  kind: terminal",
+		"  quoted:",
+		"    failed to connect to relay",
+		"  comment:",
+		"    重连为什么先打日志再回退？",
+	}, "\n"))
+	expect(app:state("ds.selection_mark.terminal").tab1).to_be_nil()
+	expect(app:error()).to_be(nil)
+end)
+
+test("selection mark: a terminal bubble cancelled returns to the bar", function()
+	local app = open_terminal()
+	select_terminal(app, "bubble", "", "dev server")
+	expect(app:wait("#terminal-selection-mark-bubble", { timeout_ms = 5000 })).to_be(true)
+	app:click('#terminal-selection-mark-bubble >> role:button "Cancel"')
+	expect(app:wait("#terminal-selection-mark-bar", { timeout_ms = 5000 })).to_be(true)
+	expect(app:has("#terminal-selection-mark-bubble")).to_be(false)
+	expect(app:state("ds.selection_mark.draft")).to_be("")
+	expect(app:error()).to_be(nil)
+end)
+
+test("selection mark: sent marks draw as cards with their source, quote and comment", function()
+	local app = mount("selection_mark_fixture.luau")
+	app:resize(900, 700)
+	app:frames(20)
+	expect(app:error()).to_be(nil)
+	local tree = app:tree("#selection-mark-column")
+	expect(tree).to_contain("src/app.rs:12-14")
+	expect(tree).to_contain("terminal:term-1 · dev server")
+	expect(tree).to_contain("let mut backoff = Duration::from_secs(1);")
+	expect(tree).to_contain("退避上限为什么放在这里？放到配置文件里是不是更好调？")
+	expect(tree).to_contain("error: failed to connect to relay at 127.0.0.1:28654")
+	expect(tree).to_contain("重连失败时是不是应该先回退到本地缓存？")
+	-- Two marks, two cards; the raw "Marked passages:" text is not shown.
+	expect(app:count(".selection-mark-card")).to_be(2)
+	expect(string.find(tree, "Marked passages:", 1, true)).to_be_nil()
+	expect(string.find(tree, "- from:", 1, true)).to_be_nil()
+end)

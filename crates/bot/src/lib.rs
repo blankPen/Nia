@@ -24,8 +24,12 @@ pub mod model;
 pub mod memory;
 pub mod projection;
 pub mod memory_index;
+pub mod skills;
 pub mod state;
 pub mod store;
+pub mod skill;
+
+pub const MAX_REPAIR_ATTEMPTS_PER_GOAL: u32 = 2;
 
 pub use channel::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelMode, ChannelReplyRoute,
     ChannelSession, ChannelTurn, ChannelUser, InboundEvent, OutboxItem, OutboundCard, OutboundChoice,

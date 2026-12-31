@@ -27,7 +27,8 @@ use nia_frontdesk::tools::{
     BOT_HISTORY_SEARCH, BOT_MEMORY_FORGET, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH,
     BOT_PROJECT_LIST, BOT_TICKET_ANSWER, BOT_TICKET_CANCEL, BOT_TICKET_CREATE, BOT_TICKET_GET,
     BOT_TICKET_LIST, BOT_TICKET_STEER, BOT_TICKET_UPDATE, BOT_REQUEST_GET, BOT_REQUEST_PLAN,
-    BOT_REQUEST_MATERIALIZE, BOT_HEARTBEAT_SUBMIT, ToolCall,
+    BOT_REQUEST_MATERIALIZE, BOT_HEARTBEAT_SUBMIT, BOT_SKILL_INSTALL, BOT_SKILL_LIST,
+    BOT_SKILL_READ, ToolCall,
 };
 use nia_harness::{Harness, HarnessError, RunControls};
 use nia_proto::bot::{
@@ -293,6 +294,12 @@ impl NativeToolbox {
 #[async_trait]
 impl ToolExecutor for NativeToolbox {
     async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> ToolOutcome {
+        if call.name == BOT_SKILL_INSTALL {
+            return match self.skill_install(&call.input, ctx).await {
+                Ok(outcome) => outcome,
+                Err(outcome) => outcome,
+            };
+        }
         match self.execute_inner(call, ctx) {
             Ok(outcome) => outcome,
             Err(outcome) => outcome,
@@ -328,8 +335,109 @@ impl NativeToolbox {
             n if n == BOT_REQUEST_PLAN => self.request_plan(&call.input, ctx),
             n if n == BOT_REQUEST_MATERIALIZE => self.request_materialize(&call.input, ctx),
             n if n == BOT_HEARTBEAT_SUBMIT => self.heartbeat_submit(&call.input),
+            n if n == BOT_SKILL_LIST => self.skill_list(),
+            n if n == BOT_SKILL_READ => self.skill_read(&call.input, ctx),
             other => Err(ToolOutcome::error(format!("unknown tool: {other}"))),
         }
+    }
+
+    fn files(&self) -> BotFiles {
+        BotFiles::new(self.deps.bot.folder(&self.bot.folder))
+    }
+
+    /// 列出 Bot 自己安装的 skill：只读，无用户原话的轮次也能看。
+    fn skill_list(&self) -> Result<ToolOutcome, ToolOutcome> {
+        let skills = nia_bot::skills::discover(&self.files());
+        let list: Vec<Value> = skills
+            .iter()
+            .map(|skill| {
+                json!({
+                    "name": skill.name,
+                    "description": skill.description,
+                    "modelInvocable": skill.model_invocable,
+                    "userInvocable": skill.user_invocable,
+                    "path": skill.file.to_string_lossy(),
+                    "resources": skill.resources(),
+                })
+            })
+            .collect();
+        Ok(ToolOutcome::ok(json!({ "skills": list }).to_string()))
+    }
+
+    /// 读一个 skill 的正文。设置了 disable-model-invocation 的 skill 只在
+    /// 用户本轮显式 `/名称` 调用时才允许读。
+    fn skill_read(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        let name = arg_str(args, "name")
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| ToolOutcome::error("name is required"))?;
+        let skills = nia_bot::skills::discover(&self.files());
+        let Some(skill) = skills.iter().find(|skill| skill.name == name) else {
+            let available: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
+            return Err(ToolOutcome::error(if available.is_empty() {
+                format!("没有名为「{name}」的 skill（当前还没有安装任何 skill）")
+            } else {
+                format!("没有名为「{name}」的 skill，可用的有：{}", available.join("、"))
+            }));
+        };
+        let invoked = nia_bot::skills::parse_invocation(&ctx.user_text, &skills)
+            .is_some_and(|invoked| invoked.name == skill.name);
+        if !skill.model_invocable && !invoked {
+            return Err(ToolOutcome::error(format!(
+                "skill「{}」设置了 disable-model-invocation：只有用户本轮输入 /{} 时才能按它执行，现在不要主动使用。",
+                skill.name, skill.name
+            )));
+        }
+        if !skill.user_invocable && !skill.model_invocable {
+            return Err(ToolOutcome::error(format!(
+                "skill「{}」既不可由模型也不可由用户调用。",
+                skill.name
+            )));
+        }
+        let body = skill.read_body().map_err(ToolOutcome::error)?;
+        Ok(ToolOutcome::ok(
+            json!({
+                "name": skill.name,
+                "description": skill.description,
+                "body": body,
+                "resources": skill.resources(),
+                "path": skill.file.to_string_lossy(),
+            })
+            .to_string(),
+        ))
+    }
+
+    /// 把用户指定的 skill 装进 Bot 文件夹。需要本轮用户原话授权，且
+    /// request 逐字出现在原话里。
+    async fn skill_install(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        self.allow(ctx)?;
+        let source = arg_str(args, "source")
+            .map(str::trim)
+            .filter(|source| !source.is_empty())
+            .ok_or_else(|| ToolOutcome::error("source is required"))?;
+        let request = arg_str(args, "request")
+            .ok_or_else(|| ToolOutcome::error("缺少 request：必须逐字引用本轮用户原话"))?;
+        nia_frontdesk::verify_quote(&ctx.user_text, request).map_err(ToolOutcome::error)?;
+        let skill = arg_str(args, "skill").map(str::trim).filter(|skill| !skill.is_empty());
+        let rev = arg_str(args, "rev").map(str::trim).filter(|rev| !rev.is_empty());
+        let installed = crate::bot::skills::install(&self.files(), source, skill, rev)
+            .await
+            .map_err(ToolOutcome::error)?;
+        Ok(ToolOutcome::ok(
+            json!({
+                "installed": installed.name,
+                "description": installed.description,
+                "modelInvocable": installed.model_invocable,
+                "userInvocable": installed.user_invocable,
+                "paths": [
+                    format!(".agents/skills/{}", installed.name),
+                    format!(".claude/skills/{}", installed.name),
+                ],
+                "resources": installed.resources(),
+            })
+            .to_string(),
+        )
+        .with_receipt(format!("已安装 skill「{}」", installed.name)))
     }
 
     fn ticket_create(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
@@ -846,6 +954,24 @@ impl NativeFrontDesk {
 
         let (tail, recalled_ids, memory_tokens) = self.tail_and_recall(&input);
         let system = crate::bot::prompt::native_system_prompt(&self.bot, &files);
+        // 用户本轮用 `/名称` 显式调用自己的 skill 时，把正文附在模型看到的
+        // 本轮消息后面；`ToolContext.user_text` 仍是原始用户原话，原话校验
+        // 不会被 skill 正文里的文字借用。
+        let skills = nia_bot::skills::discover(&files);
+        let invoked = nia_bot::skills::parse_invocation(&input.user_text, &skills);
+        let model_user_text = match &invoked {
+            Some(skill) => match skill.read_body() {
+                Ok(body) => format!(
+                    "{}\n\n<invoked_skill name=\"{}\">\n用户本轮显式调用了 /{}。不要复述这段说明，直接按下面这个 skill 的要求执行：\n\n{}\n</invoked_skill>",
+                    input.user_text, skill.name, skill.name, body
+                ),
+                Err(error) => format!(
+                    "{}\n\n<invoked_skill name=\"{}\">\n用户本轮显式调用了 /{}，但读取 skill 正文失败：{}\n</invoked_skill>",
+                    input.user_text, skill.name, skill.name, error
+                ),
+            },
+            None => input.user_text.clone(),
+        };
         let anchors = extract_anchors(&full_history);
         let prepare = |keep_units: usize| {
             let compaction = compact(&full_history, None, keep_units, None);
@@ -862,7 +988,7 @@ impl NativeFrontDesk {
                 folded,
                 recent: compaction.kept,
                 tail: tail.clone(),
-                user_text: input.user_text.clone(),
+                user_text: model_user_text.clone(),
                 images: input.images.clone(),
                 tools: nia_frontdesk::tools::bot_tools(),
             };
@@ -1128,6 +1254,18 @@ pub fn resolve_credential(
 /// 外面再包一层在线目录对齐全：请求前校验、模型失效时自动切换重试并回写。
 pub fn model_for_bot(bot: &Bot, host: &BotHost) -> Result<Arc<dyn ChatModel>, String> {
     model_for_bot_with_callback(bot, host, None)
+}
+
+pub(super) fn pinned_model_for_bot(bot: &Bot, host: &BotHost) -> Option<Arc<dyn ChatModel>> {
+    let FrontDeskRuntime::Native { provider, model, base_url, credential, .. } =
+        bot.policy.runtime.frontdesk.as_ref()? else { return None; };
+    let model = model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    let url = base_url.as_deref().map(str::trim).filter(|url| !url.is_empty());
+    let key = resolve_credential(host, credential.as_deref(), *provider);
+    build_provider_model(*provider, model, url, key).ok()
 }
 
 pub fn model_for_bot_with_callback(

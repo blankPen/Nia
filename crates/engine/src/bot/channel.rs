@@ -119,12 +119,26 @@ pub async fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<Route
     let bot = store.bot(&bot_id)
         .map_err(|error| failed("read Bot", error))?
         .ok_or_else(|| ChannelError::Failed("bound Bot missing".into()))?;
-    let external_message_id = event.reply_target.message_id.clone().unwrap_or_else(|| event.event_id.clone());
     let probe = super::intake::feishu_incoming(deps, &bot, event, "", "", None);
-    if let Some(existing) = store.request_by_source_key(&probe.source_key())
-        .map_err(|error| failed("read duplicate request", error))?
-        && existing.handed_off
-    {
+    let existing = store.request_by_source_key(&probe.source_key())
+        .map_err(|error| failed("read duplicate request", error))?;
+    let event = if let Some(receipt) = &existing {
+        let nia_bot::intake::Origin::Feishu(original) = &receipt.incoming.origin else {
+            return Err(ChannelError::Failed("receipt is not a Feishu request".into()));
+        };
+        if receipt.incoming.bot_id != bot.id
+            || original.sender.id != event.sender.id
+            || original.tenant_id != event.tenant_id
+            || receipt.error.is_some()
+        {
+            return Err(ChannelError::Failed("Feishu request identity changed or handoff was rejected".into()));
+        }
+        original.as_ref()
+    } else {
+        event
+    };
+    let external_message_id = event.reply_target.message_id.clone().unwrap_or_else(|| event.event_id.clone());
+    if let Some(existing) = &existing && existing.handed_off {
         return Ok(match &existing.incoming.worker {
             Some(worker) => RouteOutcome::Worker {
                 ticket_id: worker.ticket_id.clone(),
@@ -156,15 +170,13 @@ pub async fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<Route
     } else { None };
 
     if let Some((ticket, worker_chat, topic)) = worker {
-        let target = nia_bot::intake::WorkerTarget {
-            ticket_id: ticket.id.clone(), attempt: ticket.attempt,
-            result_revision: ticket.result_revision, goal_revision: ticket.goal_revision,
-            control_revision: ticket.control_revision,
-        };
+        let target = nia_bot::intake::WorkerTarget::from_ticket(&ticket);
         let incoming = super::intake::feishu_incoming(
             deps, &bot, event, &worker_chat, &event.event_id, Some(target.clone()),
         );
+        ensure_same_destination(existing.as_ref(), &incoming)?;
         let request = store.accept_request(&incoming).map_err(|error| failed("record worker request", error))?;
+        ensure_same_destination(Some(&request), &incoming)?;
         if request.handed_off {
             return Ok(RouteOutcome::Worker {
                 ticket_id: ticket.id, chat_id: worker_chat, queued_id: request.incoming.message_id,
@@ -179,12 +191,7 @@ pub async fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<Route
             let current = store.ticket(&ticket.id)
                 .map_err(|error| crate::EngineError::Other(failed("re-read bound ticket", error).to_string()))?
                 .ok_or_else(|| crate::EngineError::Other("bound ticket disappeared".into()))?;
-            if current.status.is_closed() || current.paused
-                || current.attempt != target.attempt
-                || current.result_revision != target.result_revision
-                || current.goal_revision != target.goal_revision
-                || current.control_revision != target.control_revision
-            {
+            if !target.allows(&current, &worker_chat) {
                 return Err(crate::EngineError::Other("worker topic target changed; message not delivered".into()));
             }
             store.record_channel_turn(&q)
@@ -211,7 +218,9 @@ pub async fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<Route
     let incoming = super::intake::feishu_incoming(
         deps, &bot, event, &session.chat_id, &queued_id, None,
     );
+    ensure_same_destination(existing.as_ref(), &incoming)?;
     let request = store.accept_request(&incoming).map_err(|error| failed("record channel request", error))?;
+    ensure_same_destination(Some(&request), &incoming)?;
     if request.handed_off {
         return Ok(RouteOutcome::ChannelSession { chat_id: session.chat_id, queued_id });
     }
@@ -233,6 +242,22 @@ pub async fn route_inbound(deps: &BotDeps, event: &InboundEvent) -> Result<Route
         },
     ).await.map_err(|error| failed("queue Channel session message", error))?;
     Ok(RouteOutcome::ChannelSession { chat_id: session.chat_id, queued_id })
+}
+
+fn ensure_same_destination(
+    receipt: Option<&nia_bot::intake::Request>,
+    proposed: &nia_bot::intake::Incoming,
+) -> Result<(), ChannelError> {
+    if receipt.is_some_and(|receipt| {
+        receipt.incoming.chat_id != proposed.chat_id
+            || receipt.incoming.message_id != proposed.message_id
+            || receipt.incoming.worker != proposed.worker
+    }) {
+        return Err(ChannelError::Failed(
+            "原工单、会话或消息配置已变化，未把这条飞书消息改投其他会话；请重新发送".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn channel_turn_for_worker(

@@ -4586,6 +4586,26 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        self.queue_command_with_identity(chat_id, payload, transfers, new_id())
+    }
+
+    pub(crate) fn queue_ticket_control(
+        &self,
+        ticket: &nia_proto::bot::Ticket,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+    ) -> Result<String, EngineError> {
+        let id = format!("{}{}", crate::bot::frontdesk::worker_control_prefix(ticket), new_id());
+        self.queue_command_with_identity(chat_id, payload, Vec::new(), id)
+    }
+
+    fn queue_command_with_identity(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        id: String,
+    ) -> Result<String, EngineError> {
         let mut payload = payload;
         if self.agent_to_bot(chat_id) {
             // A peer agent can send context, never a new user authorization.
@@ -4605,7 +4625,6 @@ impl DocHost {
             payload,
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         );
-        let id = new_id();
         let now = now_ms();
         let based_on = handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
             turn_id: Some(m.id.clone()),
@@ -4926,6 +4945,43 @@ impl DocHost {
             self.flush_intake_doc(handle)?;
             host.store().finish_request_handoff(&id, None)
                 .map_err(|error| EngineError::Other(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn recover_desktop_handoff(
+        &self,
+        store: &nia_bot::BotStore,
+        request: &nia_bot::intake::Request,
+    ) -> Result<(), EngineError> {
+        let incoming = &request.incoming;
+        let chat_id = &incoming.chat_id;
+        if !matches!(&incoming.origin, nia_bot::intake::Origin::Desktop { device_id }
+            if device_id == self.device_id())
+            || !self.is_host(chat_id)
+            || !store.bot_for_chat(chat_id)
+                .map_err(|error| EngineError::Other(error.to_string()))?
+                .is_some_and(|bot| bot.id == incoming.bot_id)
+        {
+            return Ok(());
+        }
+        let handle = self.open(chat_id)?;
+        let drain = handle.drain_lock.lock().await;
+        let message_id = &incoming.message_id;
+        let queued = handle.doc.read_queue()?.iter().any(|row| row.id == *message_id);
+        let entered = handle.doc.read_entries_shared()?.iter()
+            .any(|entry| entry.id == *message_id && entry.role == MessageRole::User);
+        let commanded = handle.doc.read_commands()?.iter().any(|entry| match &entry.payload {
+            SessionCommandPayload::Run { message_id: id, .. } => id == message_id,
+            SessionCommandPayload::Steer { message_id: Some(id), .. } => id == message_id,
+            _ => false,
+        });
+        if queued || entered || commanded {
+            self.complete_desktop_intake(&handle, Some(request.id.clone()))?;
+        }
+        drop(drain);
+        if queued {
+            self.drain_queue(&handle).await;
         }
         Ok(())
     }
@@ -5526,6 +5582,40 @@ impl DocHost {
             let Ok(Some(head)) = handle.doc.read_queue().map(|q| q.into_iter().next()) else {
                 return;
             };
+            match self.bot_worker_row_is_current(&handle.chat_id, &head.id) {
+                Ok(true) => {}
+                Ok(false) => {
+                    if handle.doc.take_queued(&head.id).is_err() {
+                        return;
+                    }
+                    handle.publish_queue();
+                    self.save_snapshot(handle);
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(chat = %handle.chat_id, %error, "cannot check Bot request before drain");
+                    return;
+                }
+            }
+            if let Some(host) = self.inner.bot_host.get() {
+                let store = host.store();
+                let intake = match store.request_for_message(&handle.chat_id, &head.id) {
+                    Ok(intake) => intake,
+                    Err(error) => {
+                        tracing::warn!(chat = %handle.chat_id, %error, "cannot check Bot request receipt before drain");
+                        return;
+                    }
+                };
+                if let Some(request) = intake {
+                    if request.error.is_none() && !request.handed_off {
+                        if !matches!(request.incoming.origin, nia_bot::intake::Origin::Desktop { .. })
+                            || self.complete_desktop_intake(handle, Some(request.id.clone())).is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
             match &head.delivery_gate {
                 Some(QueueDeliveryGate::Editing {
                     lease_id,
@@ -5603,6 +5693,22 @@ impl DocHost {
         }
     }
 
+    fn bot_worker_row_is_current(&self, chat_id: &str, message_id: &str) -> Result<bool, EngineError> {
+        if let Some(attempt_key) = message_id.strip_prefix(crate::bot::frontdesk::WORKER_PACKET) {
+            let host = self.inner.bot_host.get()
+                .ok_or_else(|| EngineError::Other("Bot ledger unavailable".into()))?;
+            return Ok(host.store().dispatch_packet_is_current(attempt_key, chat_id)?);
+        }
+        let Some(host) = self.inner.bot_host.get() else { return Ok(true); };
+        let store = host.store();
+        let Some(request) = store.request_for_message(chat_id, message_id)? else { return Ok(true); };
+        let Some(target) = request.incoming.worker else { return Ok(true); };
+        let nia_bot::intake::Origin::Feishu(event) = request.incoming.origin else { return Ok(false); };
+        Ok(store.admits_inbound_event(&event)?
+            && store.unresolved_outcome_action(&target.ticket_id)?.is_none()
+            && store.ticket(&target.ticket_id)?.is_some_and(|ticket| target.allows(&ticket, chat_id)))
+    }
+
     /// Start `chat_id`'s next turn with a wake Nia wrote
     /// ([`crate::delegation`]). `false` when a turn is in flight (or nothing
     /// may start now): it's sent once that's over. Never queued as a row: a
@@ -5635,7 +5741,7 @@ impl DocHost {
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
         if sessions.turn_in_flight(chat_id)
-            || (message_id.starts_with("bot-delivery-action-")
+            || (message_id.starts_with(crate::bot::frontdesk::OUTCOME_WAKE)
                 && (!handle.doc.read_queue()?.is_empty()
                     || handle.doc.read_entries_shared()?.iter().any(|entry| entry.id == message_id)))
             || !current()
@@ -5647,13 +5753,12 @@ impl DocHost {
         Ok(true)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn outcome_wake_recorded(
-        &self, chat_id: &str, attempt_key: &str,
+        &self, chat_id: &str, message_id: &str,
     ) -> Result<bool, EngineError> {
-        let handle = self.open(chat_id)?;
-        let message_id = format!("bot-delivery-action-{attempt_key}");
-        Ok(handle.doc.read_entries_shared()?.iter().any(|entry| entry.id == message_id))
+        let handle = self.open_local(chat_id)?;
+        Ok(handle.doc.read_entries_shared()?.iter()
+            .any(|entry| entry.id == message_id && entry.role == MessageRole::User))
     }
 
     #[allow(dead_code)]
@@ -5831,6 +5936,10 @@ impl DocHost {
             return Err(EngineError::Other("sessions engine not wired".into()));
         };
         let chat_id = &handle.chat_id;
+        if !self.bot_worker_row_is_current(chat_id, &item.id)? {
+            self.save_snapshot(handle);
+            return Ok(());
+        }
         // Keep the queue row's identity when it becomes a real user message.
         // The submitting viewport learns this id from QueueMessage and can
         // therefore wait without disturbing the active turn's runway, then
@@ -5913,6 +6022,10 @@ impl DocHost {
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = attachments;
         let harness = self.harness_for_request(chat_id, &request);
+        if send != QueueSend::NextTurn && !self.bot_worker_row_is_current(chat_id, &item.id)? {
+            self.save_snapshot(handle);
+            return Ok(());
+        }
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
             .await?;
         if let Some(cfg) = &item.config
@@ -6194,6 +6307,9 @@ impl DocHost {
         let message_landed = |mid: &str| messages.iter().any(|m| m.id == mid);
         let mut latest_dead: HashMap<String, &SessionCommandEntry> = HashMap::new();
         for c in &commands {
+            if c.id.starts_with(crate::bot::frontdesk::WORKER_CONTROL) {
+                continue;
+            }
             let Some(mid) = (match &c.payload {
                 SessionCommandPayload::Run { message_id, .. } => Some(message_id.as_str()),
                 SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
@@ -6648,6 +6764,22 @@ impl DocHost {
                 }
                 return;
             };
+            if entry.id.starts_with(crate::bot::frontdesk::WORKER_CONTROL) {
+                let current = self.inner.bot_host.get().is_some_and(|host| {
+                    let store = host.store();
+                    store.ticket_for_worker_chat(&handle.chat_id).ok().flatten().is_some_and(|ticket| {
+                        !ticket.status.is_closed() && !ticket.paused && !ticket.archived
+                        && entry.id.starts_with(&crate::bot::frontdesk::worker_control_prefix(&ticket))
+                        && matches!(store.unresolved_outcome_action(&ticket.id), Ok(None))
+                    })
+                });
+                if !current {
+                    self.resolve_command(handle, &entry.id, SessionCommandStatus::Rejected,
+                        Some("工单状态或目标已变，未向原 worker 发送指令"));
+                    skipped.insert(entry.id);
+                    continue;
+                }
+            }
             let messages = handle.doc.read_entries_shared().unwrap_or_default();
             let current_turn_id = messages.last().map(|m| m.id.clone());
             let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
