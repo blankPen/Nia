@@ -703,8 +703,11 @@ return function(props: Props): Node
 	-- (Open for this session, and the window has room for it: hidden for
 	-- room, it stays open, and comes back as the window widens.)
 	-- (A plugin's page has a panel of its own too: its plugin's tabs.)
+	-- (Not under settings: it stands in the page's place, the panel steps
+	-- aside; its open flag and width are kept, so it comes back as it was
+	-- on leaving.)
 	local shown = ui.computed(function(): boolean
-		return props.files:get() and (in_session() or on_plugin() or home()) and fit.current:get().right
+		return props.files:get() and not away() and (in_session() or on_plugin() or home()) and fit.current:get().right
 	end)
 	-- The title bar's actions row (the controls at the window's right: the
 	-- session overview's toggle and the panel's, a session's details),

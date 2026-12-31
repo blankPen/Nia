@@ -229,6 +229,10 @@ return function(): Node
 		fit.toggle_sidebar()
 	end
 	runs["shell.toggle_files"] = function()
+		-- (Settings shows in the page's place, the panel aside: nothing to toggle.)
+		if route.current:peek().name == "settings" then
+			return
+		end
 		local name = route.chat:peek().name
 		if name == "session" or name == "plugin" or name == "home" then
 			local was = view.files:peek() == true
@@ -521,9 +525,9 @@ return function(): Node
 		end
 		was_settings = now
 	end)
-	-- Settings: in the page's place, under the top bar and beside the panel, its tabs
-	-- still there, its own list of pages down its side and the way back to the chats at
-	-- its head.
+	-- Settings: in the page's place, under the top bar (the right panel steps
+	-- aside while they show), its tabs still there, its own list of pages down
+	-- its side and the way back to the chats at its head.
 	local function settings_view(): Node
 		return
 		ui.show(
