@@ -56,9 +56,15 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
         Ok(queued) => queued,
         Err(error) => {
             tracing::warn!(target: "nia::bot", %error, "scheduler: ledger unreadable");
+            crate::activity::error("bot", "scheduler.failed", "调度器读取任务队列失败")
+                .trace(format!("dispatch-{event_id}"))
+                .ok(false)
+                .error(error.to_string())
+                .emit();
             return started;
         }
     };
+    let queued_count = queued.len();
     for ticket in queued {
         if foreground_busy(deps, 2) {
             break;
@@ -75,5 +81,21 @@ pub async fn dispatch_queued_for(deps: &BotDeps, event_id: &str) -> Vec<String> 
             }
         }
     }
+    crate::activity::info(
+        "bot",
+        "scheduler.dispatch",
+        if started.is_empty() {
+            format!("调度巡检：{queued_count} 个排队工单，本轮未启动新执行器")
+        } else {
+            format!("调度巡检：启动 {} 个执行器 ({})", started.len(), started.join(", "))
+        },
+    )
+    .trace(format!("dispatch-{event_id}"))
+    .data(serde_json::json!({
+        "eventId": event_id,
+        "queued": queued_count,
+        "started": started,
+    }))
+    .emit();
     started
 }

@@ -823,6 +823,18 @@ pub mod methods {
     pub const CANCEL_MCP_AUTH: &str = "CancelMcpAuth";
     pub const DISCONNECT_MCP_AUTH: &str = "DisconnectMcpAuth";
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
+
+    // ── Activity log, viewer and error feedback ──────────────────────────────
+    /// `LogQuery` → `LogQueryResult`: one page of the structured activity log.
+    pub const QUERY_ACTIVITY_LOGS: &str = "QueryActivityLogs";
+    /// `{}` → `{url}`: the loopback URL of the engine's log viewer page (started
+    /// on demand). Only this device's app asks; it opens the URL in a browser.
+    pub const GET_LOG_VIEWER_URL: &str = "GetLogViewerUrl";
+    /// `{}` → `FeedbackStatus`: whether automatic error feedback is on, where
+    /// it would go and what is waiting to be reported.
+    pub const GET_FEEDBACK_SETTINGS: &str = "GetFeedbackSettings";
+    /// `{enabled}` → `FeedbackStatus`: turn "反馈错误日志" on or off.
+    pub const SET_FEEDBACK_SETTINGS: &str = "SetFeedbackSettings";
 }
 
 /// Methods answered only over this device's own local IPC, never to a peer
@@ -844,6 +856,12 @@ pub fn local_only(method: &str) -> bool {
             // This device's background engine: whether it outlives its app.
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
+            // This device's activity log and the error-feedback switch: local
+            // data, never forwarded to or read from another device.
+            | methods::QUERY_ACTIVITY_LOGS
+            | methods::GET_LOG_VIEWER_URL
+            | methods::GET_FEEDBACK_SETTINGS
+            | methods::SET_FEEDBACK_SETTINGS
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // The worktree cleanup deletes folders on THIS device's disk: a
@@ -1085,6 +1103,8 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_BOT_SKILLS
             | methods::PROPOSE_BOT_SKILL
             | methods::HEARTBEAT_SUBMIT
+            // Reading the activity log for troubleshooting (read-only).
+            | methods::QUERY_ACTIVITY_LOGS
     )
 }
 

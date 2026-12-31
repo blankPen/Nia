@@ -837,7 +837,7 @@ const TAIL_CHUNK: usize = 64 * 1024;
 /// the longest line rather than the file. `\n` separators are stripped (a preceding `\r`
 /// is left in place; JSON parsing treats it as whitespace), so a file ending in `\n`
 /// yields an empty line first, which callers skip like any blank line.
-struct RevLines {
+pub(crate) struct RevLines {
     file: File,
     /// File offset of `buf[0]`; bytes before it have not been read yet.
     pos: u64,
@@ -848,7 +848,7 @@ struct RevLines {
 
 impl RevLines {
     /// `None` when the file does not exist (an empty journal, as `read_lines` treats it).
-    fn open(path: &Path) -> std::io::Result<Option<Self>> {
+    pub(crate) fn open(path: &Path) -> std::io::Result<Option<Self>> {
         let file = match File::open(path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -885,7 +885,7 @@ impl RevLines {
         Ok(self.buf.last().is_some_and(|b| *b != b'\n'))
     }
 
-    fn next_line(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+    pub(crate) fn next_line(&mut self) -> std::io::Result<Option<Vec<u8>>> {
         loop {
             if self.finished {
                 return Ok(None);

@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nia 活动日志</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --panel-2: #f0f2f5;
+    --text: #1c1f24;
+    --muted: #6b7280;
+    --border: #e3e6eb;
+    --accent: #2563eb;
+    --accent-soft: #e8effd;
+    --ok: #15803d;
+    --ok-soft: #e7f6ec;
+    --warn: #b45309;
+    --warn-soft: #fdf3e2;
+    --err: #b91c1c;
+    --err-soft: #fdecec;
+    --debug: #6b7280;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115;
+      --panel: #171a21;
+      --panel-2: #1e222b;
+      --text: #e5e7eb;
+      --muted: #9aa3b2;
+      --border: #2a2f3a;
+      --accent: #60a5fa;
+      --accent-soft: #1b2a44;
+      --ok: #4ade80;
+      --ok-soft: #12281b;
+      --warn: #fbbf24;
+      --warn-soft: #2c2312;
+      --err: #f87171;
+      --err-soft: #331616;
+      --debug: #9aa3b2;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  header { position: sticky; top: 0; z-index: 10; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .bar { display: flex; align-items: center; gap: 12px; padding: 12px 20px; flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 16px; letter-spacing: .2px; display: flex; align-items: center; gap: 8px; }
+  .brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .brand small { color: var(--muted); font-weight: 500; font-size: 12px; }
+  .spacer { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: 12px;
+    background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); }
+  .pill.err { background: var(--err-soft); color: var(--err); border-color: transparent; }
+  button, select, input[type=search], input[type=text] { font: inherit; color: var(--text); background: var(--panel);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; outline: none; }
+  input[type=search]:focus, input[type=text]:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.ghost { background: transparent; }
+  button.sm { padding: 3px 8px; font-size: 12px; border-radius: 6px; }
+  .controls { display: flex; gap: 8px; align-items: center; padding: 0 20px 12px; flex-wrap: wrap; }
+  .controls input[type=search] { flex: 1; min-width: 220px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); cursor: pointer;
+    font-size: 13px; color: var(--muted); user-select: none; }
+  .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .chip .n { opacity: .7; font-size: 11px; margin-left: 3px; }
+  main { max-width: 1280px; margin: 0 auto; padding: 16px 20px 80px; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .feedback { padding: 12px 16px; display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+  .feedback h3 { margin: 0 0 2px; font-size: 14px; }
+  .feedback p { margin: 0; color: var(--muted); font-size: 12px; }
+  .switch { position: relative; width: 42px; height: 24px; flex: none; border-radius: 999px; background: var(--border); border: none;
+    padding: 0; transition: background .15s; cursor: pointer; margin-top: 2px; }
+  .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
+    background: #fff; transition: transform .15s; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+  .switch.on { background: var(--ok); }
+  .switch.on::after { transform: translateX(18px); }
+  .switch:disabled { opacity: .5; cursor: default; }
+  .pending { width: 100%; border-top: 1px dashed var(--border); padding-top: 10px; margin-top: 2px; display: flex; flex-direction: column; gap: 6px; }
+  .pending .row { display: flex; align-items: center; gap: 8px; font-size: 12px; flex-wrap: wrap; }
+  .pending a { color: var(--accent); text-decoration: none; }
+  .pending a:hover { text-decoration: underline; }
+  .tracebar { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: var(--accent-soft);
+    color: var(--accent); font-size: 13px; flex-wrap: wrap; }
+  .tracebar code { font-family: var(--mono); font-size: 12px; background: var(--panel); padding: 2px 6px; border-radius: 6px; }
+  .list { display: flex; flex-direction: column; }
+  .ev { display: grid; grid-template-columns: 92px 20px 1fr; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border);
+    cursor: pointer; align-items: start; }
+  .ev:last-child { border-bottom: none; }
+  .ev:hover { background: var(--panel-2); }
+  .ev.error { background: linear-gradient(90deg, var(--err-soft), transparent 60%); }
+  .ev.warn { background: linear-gradient(90deg, var(--warn-soft), transparent 60%); }
+  .ev .time { color: var(--muted); font-family: var(--mono); font-size: 12px; padding-top: 2px; white-space: nowrap; }
+  .ev .time .ms { display: block; opacity: .6; font-size: 11px; }
+  .ev .mark { width: 8px; height: 8px; border-radius: 50%; margin: 7px auto 0; background: var(--accent); }
+  .ev.info .mark { background: var(--accent); }
+  .ev.debug .mark { background: var(--debug); }
+  .ev.warn .mark { background: var(--warn); }
+  .ev.error .mark { background: var(--err); box-shadow: 0 0 0 4px var(--err-soft); }
+  .ev .top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cat { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 6px; letter-spacing: .3px; text-transform: uppercase; }
+  .cat.user { background: #e0e7ff; color: #3730a3; }
+  .cat.chat { background: #dbeafe; color: #1d4ed8; }
+  .cat.bot { background: #ede9fe; color: #6d28d9; }
+  .cat.agent { background: #cffafe; color: #0e7490; }
+  .cat.rpc { background: #f1f5f9; color: #475569; }
+  .cat.error { background: #fee2e2; color: #b91c1c; }
+  .cat.feedback { background: #dcfce7; color: #15803d; }
+  .cat.system { background: #f3f4f6; color: #4b5563; }
+  @media (prefers-color-scheme: dark) {
+    .cat.user { background: #312e81; color: #c7d2fe; }
+    .cat.chat { background: #1e3a8a; color: #bfdbfe; }
+    .cat.bot { background: #4c1d95; color: #ddd6fe; }
+    .cat.agent { background: #164e63; color: #a5f3fc; }
+    .cat.rpc { background: #334155; color: #cbd5e1; }
+    .cat.error { background: #7f1d1d; color: #fecaca; }
+    .cat.feedback { background: #14532d; color: #bbf7d0; }
+    .cat.system { background: #374151; color: #d1d5db; }
+  }
+  .action { font-family: var(--mono); font-size: 12px; color: var(--text); font-weight: 600; }
+  .summary { color: var(--text); word-break: break-word; }
+  .meta { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+  .tag { font-size: 11px; color: var(--muted); background: var(--panel-2); border-radius: 6px; padding: 1px 6px;
+    font-family: var(--mono); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag.ok { color: var(--ok); background: var(--ok-soft); }
+  .tag.fail { color: var(--err); background: var(--err-soft); }
+  .tag.code { color: var(--err); background: var(--err-soft); font-weight: 700; }
+  .detail { grid-column: 3; margin-top: 8px; display: none; cursor: default; }
+  .ev.open .detail { display: block; }
+  .detail .errbox { background: var(--err-soft); color: var(--err); border-radius: 8px; padding: 8px 10px; font-family: var(--mono);
+    font-size: 12px; white-space: pre-wrap; word-break: break-word; margin-bottom: 8px; }
+  .detail pre { margin: 0 0 8px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+    font-family: var(--mono); font-size: 12px; overflow: auto; max-height: 360px; white-space: pre-wrap; word-break: break-word; }
+  .detail .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .empty { padding: 48px 20px; text-align: center; color: var(--muted); }
+  .empty b { display: block; color: var(--text); font-size: 15px; margin-bottom: 4px; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #111827; color: #fff;
+    padding: 8px 16px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 50; }
+  .toast.show { opacity: .95; }
+  .spin { display: inline-block; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (max-width: 720px) {
+    .ev { grid-template-columns: 70px 14px 1fr; gap: 6px; padding: 10px 10px; }
+    .detail { grid-column: 3; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand"><span class="dot"></span>Nia 活动日志 <small id="meta">加载中…</small></div>
+    <span class="spacer"></span>
+    <span class="pill" id="statTotal">—</span>
+    <span class="pill err" id="statErrors" title="当前筛选范围内的错误数">错误 0</span>
+    <button class="sm ghost" id="btnRefresh" title="立即刷新">↻ 刷新</button>
+    <label class="pill" style="cursor:pointer"><input type="checkbox" id="autoRefresh" checked style="margin:0"> 自动刷新</label>
+  </div>
+  <div class="controls">
+    <div class="chips" id="cats"></div>
+    <select id="level" title="最低级别">
+      <option value="">全部级别</option>
+      <option value="debug">debug 及以上</option>
+      <option value="info">info 及以上</option>
+      <option value="warn">warn 及以上</option>
+      <option value="error">仅 error</option>
+    </select>
+    <input type="search" id="q" placeholder="搜索摘要 / 错误 / 数据 / 链路 / 对话 / Bot…（输入后回车）">
+    <button class="sm" id="btnErrorsOnly" title="只看错误">仅错误</button>
+    <button class="sm" id="btnClear" title="清除所有筛选">清除筛选</button>
+  </div>
+</header>
+<main>
+  <section class="card feedback" id="feedbackCard">
+    <button class="switch" id="fbSwitch" aria-label="反馈错误日志开关"></button>
+    <div style="flex:1;min-width:240px">
+      <h3>反馈错误日志</h3>
+      <p id="fbDesc">读取配置中…</p>
+    </div>
+    <div id="fbPending" class="pending" style="display:none"></div>
+  </section>
+  <section class="card" id="traceCard" style="display:none">
+    <div class="tracebar" id="traceBar"></div>
+  </section>
+  <section class="card">
+    <div class="list" id="list"><div class="empty">加载中…</div></div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+(function () {
+  "use strict";
+  var state = {
+    category: "",
+    level: "",
+    q: "",
+    errorsOnly: false,
+    trace: "",
+    chat: "",
+    bot: "",
+    ticket: "",
+    order: "desc",
+    limit: 400,
+    auto: true,
+    events: [],
+    count: 0,
+    feedback: null,
+    meta: null,
+    loading: false,
+    open: {}
+  };
+  var CATS = [
+    ["", "全部"], ["user", "用户操作"], ["chat", "会话"], ["bot", "BOT"],
+    ["agent", "智能体"], ["rpc", "RPC"], ["error", "错误"], ["feedback", "反馈"], ["system", "系统"]
+  ];
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+    });
+  }
+  function toast(text) {
+    var el = $("toast");
+    el.textContent = text;
+    el.classList.add("show");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { el.classList.remove("show"); }, 1800);
+  }
+  function fmtTime(e) {
+    var t = e.time || "";
+    var m = t.match(/T(\d\d:\d\d:\d\d)/);
+    var time = m ? m[1] : t.slice(11, 19);
+    var ms = String(e.ts % 1000).padStart(3, "0");
+    var day = "";
+    if (t.length >= 10) {
+      var today = new Date();
+      var pad = function (n) { return String(n).padStart(2, "0"); };
+      var localDay = today.getFullYear() + "-" + pad(today.getMonth() + 1) + "-" + pad(today.getDate());
+      if (t.slice(0, 10) !== localDay) day = t.slice(5, 10) + " ";
+    }
+    return '<span class="time">' + esc(day + time) + '<span class="ms">.' + ms + "</span></span>";
+  }
+  function eventMatchesClient(e) {
+    if (state.errorsOnly && e.level !== "error") return false;
+    return true;
+  }
+  function buildQuery() {
+    var p = new URLSearchParams();
+    if (state.category) p.set("category", state.category);
+    if (state.level) p.set("level", state.level);
+    if (state.q) p.set("q", state.q);
+    if (state.errorsOnly) p.set("errorsOnly", "1");
+    if (state.trace) p.set("trace", state.trace);
+    if (state.chat) p.set("chat", state.chat);
+    if (state.bot) p.set("bot", state.bot);
+    if (state.ticket) p.set("ticket", state.ticket);
+    p.set("order", state.trace ? "asc" : state.order);
+    p.set("limit", String(state.limit));
+    return p.toString();
+  }
+  function renderCats() {
+    $("cats").innerHTML = CATS.map(function (c) {
+      return '<span class="chip' + (state.category === c[0] ? " on" : "") + '" data-cat="' + c[0] + '">' + esc(c[1]) + "</span>";
+    }).join("");
+    Array.prototype.forEach.call($("cats").children, function (el) {
+      el.onclick = function () {
+        state.category = el.getAttribute("data-cat") || "";
+        renderCats();
+        loadLogs();
+      };
+    });
+  }
+  function renderTraceBar() {
+    var active = state.trace || state.chat || state.bot || state.ticket;
+    $("traceCard").style.display = active ? "" : "none";
+    if (!active) return;
+    var parts = [];
+    if (state.trace) parts.push("链路 <code>" + esc(state.trace) + "</code> · 按时间顺序");
+    if (state.chat) parts.push("对话 <code>" + esc(state.chat) + "</code>");
+    if (state.bot) parts.push("Bot <code>" + esc(state.bot) + "</code>");
+    if (state.ticket) parts.push("工单 <code>" + esc(state.ticket) + "</code>");
+    $("traceBar").innerHTML = "<span>当前范围：" + parts.join(" ") + "</span><span class='spacer'></span>" +
+      '<button class="sm ghost" id="btnClearScope">清除范围筛选</button>';
+    $("btnClearScope").onclick = function () {
+      state.trace = ""; state.chat = ""; state.bot = ""; state.ticket = "";
+      renderTraceBar(); loadLogs();
+    };
+  }
+  function renderList() {
+    var events = state.events.filter(eventMatchesClient);
+    var errors = events.filter(function (e) { return e.level === "error"; }).length;
+    $("statTotal").textContent = "显示 " + events.length + (state.count > events.length ? " / " + state.count : "") + " 条";
+    $("statErrors").textContent = "错误 " + errors;
+    $("statErrors").style.display = errors ? "" : "none";
+    if (!events.length) {
+      $("list").innerHTML = '<div class="empty"><b>没有匹配的日志</b>放宽筛选条件，或触发一些操作后再刷新。</div>';
+      return;
+    }
+    var html = events.map(function (e, idx) {
+      var lvl = (e.level || "info").toLowerCase();
+      var open = state.open[e.seq + ":" + e.ts];
+      var tags = [];
+      if (e.ok === true) tags.push('<span class="tag ok">ok</span>');
+      if (e.ok === false) tags.push('<span class="tag fail">失败</span>');
+      if (e.code) tags.push('<span class="tag code">错误码 ' + esc(e.code) + "</span>");
+      if (e.durationMs != null) tags.push('<span class="tag">' + esc(e.durationMs) + " ms</span>");
+      if (e.chat) tags.push('<span class="tag" title="对话">对话 ' + esc(e.chat) + "</span>");
+      if (e.bot) tags.push('<span class="tag" title="Bot">BOT ' + esc(e.bot) + "</span>");
+      if (e.ticket) tags.push('<span class="tag" title="工单">工单 ' + esc(e.ticket) + "</span>");
+      if (e.trace) tags.push('<span class="tag" title="链路">链路 ' + esc(e.trace) + "</span>");
+      if (e.actor) tags.push('<span class="tag">来源 ' + esc(e.actor) + "</span>");
+      var detail = "";
+      if (open) {
+        if (e.error) detail += '<div class="errbox">' + esc(e.error) + "</div>";
+        detail += "<pre>" + esc(JSON.stringify(e, null, 2)) + "</pre>";
+        var acts = [];
+        if (e.trace) acts.push('<button class="sm" data-act="trace" data-v="' + esc(e.trace) + '">只看此链路</button>');
+        if (e.chat) acts.push('<button class="sm" data-act="chat" data-v="' + esc(e.chat) + '">看此对话</button>');
+        if (e.bot) acts.push('<button class="sm" data-act="bot" data-v="' + esc(e.bot) + '">看此 Bot</button>');
+        if (e.ticket) acts.push('<button class="sm" data-act="ticket" data-v="' + esc(e.ticket) + '">看此工单</button>');
+        acts.push('<button class="sm" data-act="copy" data-i="' + idx + '">复制事件</button>');
+        detail += '<div class="actions">' + acts.join("") + "</div>";
+      }
+      var summary = e.summary || "";
+      if (!open && summary.length > 220) summary = summary.slice(0, 220) + "…";
+      return '<div class="ev ' + esc(lvl) + (open ? " open" : "") + '" data-i="' + idx + '">' +
+        fmtTime(e) +
+        '<span class="mark"></span>' +
+        "<div>" +
+          '<div class="top"><span class="cat ' + esc(e.category || "system") + '">' + esc(e.category || "?") + "</span>" +
+            '<span class="action">' + esc(e.action || "") + "</span></div>" +
+          '<div class="summary">' + esc(summary) + "</div>" +
+          '<div class="meta">' + tags.join("") + "</div>" +
+          '<div class="detail">' + detail + "</div>" +
+        "</div>" +
+      "</div>";
+    }).join("");
+    $("list").innerHTML = html;
+    Array.prototype.forEach.call($("list").children, function (el) {
+      if (!el.classList.contains("ev")) return;
+      var idx = Number(el.getAttribute("data-i"));
+      el.onclick = function (ev) {
+        var btn = ev.target.closest("button[data-act]");
+        var e = events[idx];
+        if (btn) {
+          ev.stopPropagation();
+          var act = btn.getAttribute("data-act");
+          if (act === "copy") {
+            var text = JSON.stringify(e, null, 2);
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text).then(function () { toast("已复制事件 JSON"); }, function () { toast("复制失败"); });
+            } else { toast("当前浏览器不支持剪贴板"); }
+            return;
+          }
+          var v = btn.getAttribute("data-v") || "";
+          if (act === "trace") { state.trace = v; state.order = "desc"; }
+          if (act === "chat") { state.chat = v; state.trace = ""; state.order = "desc"; }
+          if (act === "bot") { state.bot = v; state.trace = ""; state.order = "desc"; }
+          if (act === "ticket") { state.ticket = v; state.trace = ""; state.order = "desc"; }
+          renderTraceBar(); loadLogs();
+          return;
+        }
+        var key = e.seq + ":" + e.ts;
+        state.open[key] = !state.open[key];
+        renderList();
+      };
+    });
+  }
+  function renderFeedback() {
+    var f = state.feedback;
+    if (!f) return;
+    var sw = $("fbSwitch");
+    sw.classList.toggle("on", !!f.enabled);
+    sw.onclick = function () { setFeedback(!f.enabled); };
+    var targetText = f.target === "feedback-skill"
+      ? "自动创建 Nia 反馈会话，由 feedback skill 调用本机 gh CLI 查重并提交 GitHub Issue（仓库 " + f.repo + "）"
+      : "未找到本机 gh CLI：错误报告先保存在本机待上报列表，安装并登录 gh 后可重试创建反馈会话";
+    $("fbDesc").textContent = (f.enabled ? "已开启：" : "已关闭：") + targetText + "。触发报错（如 HTTP 520）时上报同一链路的脱敏诊断片段。";
+    var box = $("fbPending");
+    var reports = f.pendingReports || [];
+    if (!reports.length) { box.style.display = "none"; box.innerHTML = ""; return; }
+    box.style.display = "";
+    box.innerHTML = "<div class='row'><b>待上报 " + esc(reports.length) + " 条</b>" +
+      '<button class="sm" id="btnRetry">立即重试创建反馈会话</button></div>' +
+      reports.slice().reverse().map(function (r) {
+        var links = [];
+        if (r.issueUrl) links.push('<a href="' + esc(r.issueUrl) + '" target="_blank" rel="noopener">查看 Issue</a>');
+        if (r.chatId) links.push('<button class="sm" data-view-chat="' + esc(r.chatId) + '">查看反馈会话</button>');
+        if (r.githubUrl) links.push('<a href="' + esc(r.githubUrl) + '" target="_blank" rel="noopener">手动在 GitHub 提交</a>');
+        return "<div class='row'><span>" + esc(r.title) + "</span>" +
+          links.join("") +
+          (r.reason ? "<span style='color:var(--muted)'>" + esc(r.reason) + "</span>" : "") +
+          (!r.chatId ? '<span style="color:var(--muted)">尚未创建反馈会话</span>' : "") + "</div>";
+      }).join("");
+    var retry = $("btnRetry");
+    if (retry) retry.onclick = function () {
+      fetch("api/feedback/retry", { method: "POST" }).then(function () {
+        toast("已开始创建反馈会话");
+        setTimeout(loadFeedback, 1500);
+      });
+    };
+    Array.prototype.forEach.call(box.querySelectorAll("button[data-view-chat]"), function (btn) {
+      btn.onclick = function () {
+        state.chat = btn.getAttribute("data-view-chat") || "";
+        state.trace = ""; state.order = "desc";
+        renderTraceBar();
+        loadLogs();
+      };
+    });
+  }
+  function setFeedback(enabled) {
+    fetch("api/feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: enabled })
+    }).then(function (r) { return r.json(); }).then(function (f) {
+      state.feedback = f;
+      renderFeedback();
+      toast(enabled ? "已开启反馈错误日志" : "已关闭反馈错误日志");
+      loadLogs();
+    }).catch(function () { toast("保存失败"); });
+  }
+  function loadFeedback() {
+    fetch("api/feedback").then(function (r) { return r.json(); }).then(function (f) {
+      state.feedback = f;
+      renderFeedback();
+    }).catch(function () {});
+  }
+  function loadMeta() {
+    fetch("api/meta").then(function (r) { return r.json(); }).then(function (m) {
+      state.meta = m;
+      $("meta").textContent = "v" + m.version + " · PID " + m.pid + " · schema 日志";
+    }).catch(function () {});
+  }
+  function loadLogs() {
+    if (state.loading) { state.pendingLoad = true; return; }
+    state.loading = true;
+    var btn = $("btnRefresh");
+    btn.innerHTML = '<span class="spin">↻</span> 刷新';
+    fetch("api/logs?" + buildQuery()).then(function (r) { return r.json(); }).then(function (data) {
+      state.events = data.events || [];
+      state.count = data.count || 0;
+      renderList();
+    }).catch(function () {
+      $("list").innerHTML = '<div class="empty"><b>无法连接到 Nia 引擎</b>引擎可能已退出，请重新打开 Nia。</div>';
+    }).then(function () {
+      state.loading = false;
+      btn.innerHTML = "↻ 刷新";
+      if (state.pendingLoad) { state.pendingLoad = false; loadLogs(); }
+    });
+  }
+  function clearFilters() {
+    state.category = ""; state.level = ""; state.q = ""; state.errorsOnly = false;
+    state.trace = ""; state.chat = ""; state.bot = ""; state.ticket = "";
+    $("q").value = ""; $("level").value = "";
+    $("btnErrorsOnly").classList.remove("primary");
+    syncHash();
+    renderCats(); renderTraceBar(); loadLogs();
+  }
+  function syncHash() {
+    var p = new URLSearchParams();
+    ["category", "level", "q", "trace", "chat", "bot", "ticket"].forEach(function (k) {
+      if (state[k]) p.set(k, state[k]);
+    });
+    if (state.errorsOnly) p.set("errorsOnly", "1");
+    var hash = p.toString();
+    history.replaceState(null, "", hash ? "#" + hash : location.pathname);
+  }
+  function readHash() {
+    var h = location.hash.replace(/^#/, "");
+    if (!h) return;
+    var p = new URLSearchParams(h);
+    ["category", "level", "q", "trace", "chat", "bot", "ticket"].forEach(function (k) {
+      if (p.get(k)) state[k] = p.get(k);
+    });
+    state.errorsOnly = p.get("errorsOnly") === "1";
+  }
+  $("level").onchange = function () { state.level = this.value; syncHash(); loadLogs(); };
+  $("q").onkeydown = function (ev) {
+    if (ev.key === "Enter") { state.q = this.value.trim(); syncHash(); loadLogs(); }
+  };
+  $("q").onsearch = function () { if (!this.value) { state.q = ""; syncHash(); loadLogs(); } };
+  $("btnErrorsOnly").onclick = function () {
+    state.errorsOnly = !state.errorsOnly;
+    this.classList.toggle("primary", state.errorsOnly);
+    syncHash(); loadLogs();
+  };
+  $("btnClear").onclick = clearFilters;
+  $("btnRefresh").onclick = function () { loadLogs(); loadFeedback(); };
+  $("autoRefresh").onchange = function () { state.auto = this.checked; };
+  window.addEventListener("hashchange", function () { readHash(); syncHash(); renderCats(); renderTraceBar(); loadLogs(); });
+
+  readHash();
+  $("level").value = state.level || "";
+  $("q").value = state.q || "";
+  if (state.errorsOnly) $("btnErrorsOnly").classList.add("primary");
+  renderCats(); renderTraceBar(); loadMeta(); loadFeedback(); loadLogs();
+  setInterval(function () {
+    if (state.auto && !document.hidden) { loadLogs(); }
+  }, 2000);
+  setInterval(function () { if (!document.hidden) loadFeedback(); }, 6000);
+})();
+</script>
+</body>
+</html>

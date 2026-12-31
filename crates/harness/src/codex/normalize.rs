@@ -464,7 +464,10 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
             // log, or forward it: savedPath is the sole supported source.
             let path = str_field(item, &["savedPath", "saved_path"]);
             let failure = item.get("failure").filter(|v| !v.is_null());
-            let error = if let Some(failure) = failure {
+            let cancelled = matches!(status.as_str(), "cancelled" | "canceled");
+            let error = if cancelled {
+                Some("Image generation cancelled")
+            } else if let Some(failure) = failure {
                 Some(
                     if matches!(
                         failure.get("type").and_then(Value::as_str),
@@ -475,7 +478,7 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
                         "Image generation failed"
                     },
                 )
-            } else if matches!(status.as_str(), "failed" | "cancelled" | "canceled") {
+            } else if status == "failed" {
                 Some("Image generation failed")
             } else if path.trim().is_empty() {
                 Some("Image generation completed without a saved file")
@@ -490,13 +493,16 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
                 AgentEvent::ToolResult {
                     id: id.clone(),
                     is_error: error.is_some(),
-                    output: None,
+                    output: error.map(str::to_owned),
                     diff: None,
                     preview_paths: Vec::new(),
                     image_payloads: Vec::new(),
                     exit_code: None,
                 },
             ];
+            if cancelled {
+                return events;
+            }
             if let Some(message) = error {
                 events.push(AgentEvent::Error {
                     message: message.into(),
@@ -1771,5 +1777,17 @@ mod generated_image_tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn image_generation_cancellation_closes_the_tool_without_raising_a_turn_error() {
+        let item = json!({
+            "type": "imageGeneration", "id": "image-job", "status": "cancelled",
+            "savedPath": "/unused.png", "failure": {"message": "private provider text"},
+        });
+        let events = map_item(Phase::Completed, &item);
+        assert!(matches!(&events[..], [AgentEvent::ToolCall { .. },
+            AgentEvent::ToolResult { id, is_error: true, output: Some(status), .. }]
+            if id == "image-job" && status == "Image generation cancelled"));
     }
 }
