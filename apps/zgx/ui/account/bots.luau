@@ -11,7 +11,11 @@
 --   device; nil on the Bot's own device); its settings are edited there.
 --   bots.tickets:get()  { state, tickets = { { id, botId, number, title,
 --                        status, alias, needKind?, needNote?, pullRequest?,
---                        workerChatId?, archived?, updatedAt, deviceId? } } }
+--                        pullRequestState?, workerChatId?, archived?,
+--                        updatedAt, deviceId? } } }
+--   A ticket's `pullRequestState` ("open" | "merged" | "closed" | "draft")
+--   is its GitHub pull request's state, read by the host and put on the
+--   list rows and a ticket's details alike; absent while unknown.
 --   A ticket from another device carries `deviceId` (or belongs to a Bot
 --   that carries one): its ledger lives there, so edits here name that
 --   device as `targetDeviceId` and the engine forwards them there; see
@@ -67,6 +71,7 @@ export type TicketSummary = {
 	needNote: string?,
 	displayState: string?,
 	pullRequest: string?,
+	pullRequestState: string?,
 	workerChatId: string?,
 	archived: boolean?,
 	updatedAt: string,

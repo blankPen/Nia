@@ -59,6 +59,8 @@ local badge = require("@self/badge")
 local CodeEditor = require("@self/code_editor")
 local Syntax = require("@self/syntax")
 local SelectionMenu = require("@self/selection_menu")
+local Marks = require("@self/marks")
+local MarkCard = require("@self/mark_card")
 -- (Zoom eases as the lightbox's does: one system.)
 local Motion = require("@self/motion")
 local locale = require("@self/locale")
@@ -142,6 +144,11 @@ export type Props = {
 	block_view: CodeEditor.BlockView?,
 	on_add_block: ((line: number) -> ())?,
 	on_block_moved: ((key: string, line: number) -> ())?,
+	-- A selection in the code and what to do with it (ds/mark_card, ds/marks):
+	-- quote it into the chat, or mark it with a comment. Both get the path
+	-- and the selection (`{ text, line, to? }`).
+	on_quote: ((path: string, sel: any) -> ())?,
+	on_mark: ((path: string, sel: any, comment: string) -> ())?,
 	-- Unsaved edits by path, if the caller keeps them (the viewer's own by
 	-- default): a viewer made again (another folder and back) finds them.
 	drafts: State<{ [string]: { text: string, base: string } }>?,
@@ -642,6 +649,391 @@ local function image_view(doc: Doc, zoom_label: State<string>, commands: { [stri
 		},
 	}
 end
+
+-- A Markdown preview's selection: the same Quote/Mark bar and mark bubble
+-- the code editor and the transcript show (ds/mark_card, ds/marks), over
+-- the preview's own text. A preview has no lines, so a mark's source is
+-- just the file's path.
+local MARK_ACTION, MARK_CLEAR, MARK_MARGIN, MARK_WATCH, MARK_BUBBLE_W = 32, 6, 8, 200, 380
+-- (A fixture's stand-in for a text selection in the preview: the offscreen
+-- audit has no pointer to drag one. Nothing in the app sets it.)
+local MARK_SELECTION_DEMO = ui.shared("ds.file_viewer.demo_selection", nil :: any)
+
+local MarkdownPreview = ui.component(function(p: {
+	path: string,
+	text: State<string>,
+	picture: ((path: string, src: string) -> string?)?,
+	on_link: ((path: string, target: string) -> ())?,
+	task: ((k: number, done: boolean) -> ())?,
+	on_quote: ((sel: { text: string }) -> ())?,
+	on_mark: ((sel: { text: string }, comment: string) -> ())?,
+}): Node
+	local can = p.on_quote ~= nil or p.on_mark ~= nil
+	local box = ui.ref()
+	local offset = ui.use_state(0)
+	-- The selection the host read, and where its action stands: `y` from the
+	-- preview's top, and its right edge, or its left when it stands above.
+	local spot = ui.use_state(nil :: any)
+	-- The mark being written: the passage and where it was selected (the
+	-- bubble stands where the bar did, until a scroll takes it away).
+	local marking = ui.use_state(nil :: any)
+	local read = SelectionMenu.read
+	local function place(s: any): any
+		local el = box:peek()
+		if not el or not el.x or not el.y or not el.width or not el.height then
+			return nil
+		end
+		local b, t = s.bottom or s.top, s.top or s.bottom
+		if not b or not t then
+			return nil
+		end
+		local floor = math.max(MARK_MARGIN, el.height - MARK_ACTION - MARK_MARGIN)
+		local below = b.y + b.h + MARK_CLEAR - el.y
+		local top_edge = t.y - el.y
+		local bottom_edge = b.y + b.h - el.y
+		if below <= floor then
+			return { y = below, right = b.x + b.w - el.x, top_edge = top_edge, bottom_edge = bottom_edge, under = true }
+		end
+		local above = t.y - MARK_CLEAR - MARK_ACTION - el.y
+		if above >= MARK_MARGIN then
+			return { y = above, left = t.x - el.x, top_edge = top_edge, bottom_edge = bottom_edge, under = false }
+		end
+		return { y = floor, right = b.x + b.w - el.x, top_edge = top_edge, bottom_edge = bottom_edge, under = false }
+	end
+	local function settle()
+		if not can or marking:peek() then
+			return
+		end
+		local s = read()
+		local at = if s then place(s) else nil
+		if at then
+			at.text = s.text
+			at.offset = offset:peek()
+		end
+		spot:set(at)
+	end
+	local function take(act: ((sel: { text: string }) -> ())?, text: string?)
+		spot:set(nil)
+		SelectionMenu.clear()
+		if text and act then
+			act({ text = text })
+		end
+	end
+	local function open_mark(at: any, text: string)
+		spot:set(nil)
+		Marks.reset_draft()
+		marking:set {
+			text = text,
+			y = at.y,
+			left = at.left,
+			right = at.right,
+			top_edge = at.top_edge,
+			bottom_edge = at.bottom_edge,
+			under = at.under,
+			offset = offset:peek(),
+		}
+	end
+	local function close_mark()
+		marking:set(nil)
+		Marks.reset_draft()
+	end
+	local function submit_mark(comment: string)
+		local m = marking:peek()
+		if not m or not string.find(comment, "%S") then
+			return
+		end
+		local text = m.text
+		close_mark()
+		SelectionMenu.clear()
+		if p.on_mark then
+			p.on_mark({ text = text }, comment)
+		end
+	end
+	-- What the bar offers, in the selection's menu (which then stands for it).
+	local function offers(s: any): { any }
+		spot:set(nil)
+		local out: { any } = {}
+		if p.on_quote then
+			table.insert(out, {
+				label = locale.s("ds.transcript.attach"),
+				icon = "paperclip",
+				on_select = function()
+					take(p.on_quote, s.text)
+				end,
+			})
+		end
+		if p.on_mark then
+			table.insert(out, {
+				label = locale.s("ds.transcript.mark"),
+				icon = "tag",
+				on_select = function()
+					local at = place(s)
+					if at then
+						open_mark(at, s.text)
+					end
+				end,
+			})
+		end
+		return out
+	end
+	-- A scroll takes them away: they no longer stand by what they offered.
+	ui.effect(function()
+		local at = spot:get()
+		if at and math.abs(offset:get() - at.offset) > 1 then
+			spot:set(nil)
+		end
+	end)
+	ui.effect(function()
+		local m = marking:get()
+		if m and math.abs(offset:get() - m.offset) > 1 then
+			close_mark()
+		end
+	end)
+	-- (A fixture's stand-in for a text selection: `{ text, y, h?, right?,
+	-- mode = "bar" | "bubble", draft? }` in the preview's points, or
+	-- `{ clear = true }`.)
+	ui.effect(function()
+		local d = MARK_SELECTION_DEMO:get()
+		if type(d) ~= "table" or not can then
+			return
+		end
+		if d.clear then
+			spot:set(nil)
+			close_mark()
+			return
+		end
+		local function run(): boolean
+			local el = box:peek()
+			if not el or not el.width or not el.height then
+				return false
+			end
+			local top = d.y or 120
+			local bottom = top + (d.h or 22)
+			local at = {
+				y = bottom + MARK_CLEAR,
+				right = (el.width or 0) - MARK_MARGIN - (d.right or 80),
+				top_edge = top,
+				bottom_edge = bottom,
+				under = true,
+				offset = offset:peek(),
+			}
+			if d.mode == "bubble" then
+				spot:set(nil)
+				Marks.draft:set(d.draft or "")
+				marking:set {
+					text = d.text or "",
+					y = at.y,
+					right = at.right,
+					top_edge = top,
+					bottom_edge = bottom,
+					under = true,
+					offset = at.offset,
+				}
+			else
+				at.text = d.text or ""
+				spot:set(at)
+				marking:set(nil)
+			end
+			return true
+		end
+		if not run() then
+			ui.after(50, run)
+		end
+	end)
+	local Action = ui.component(function(): Node
+		local pill = ui.ref()
+		-- However the selection went (a press elsewhere, a key), the bar
+		-- goes with it.
+		ui.every(MARK_WATCH, function()
+			if read() == nil and MARK_SELECTION_DEMO:peek() == nil then
+				spot:set(nil)
+				return false
+			end
+			return true
+		end)
+		-- Where it stands: the last place it was given, so it fades out there.
+		local stood: any = nil
+		local function standing(): any
+			stood = spot:get() or stood
+			return stood
+		end
+		return MarkCard.Bar {
+			ref = pill,
+			id = "preview-mark-bar",
+			top = function(): number
+				local at = standing()
+				return if at then at.y else 0
+			end,
+			left = function(): number
+				local at = standing()
+				local el = box:peek()
+				if not at or not el then
+					return 0
+				end
+				local w = pill.width or 0
+				local x = if at.left then at.left else (at.right or 0) - w
+				return math.clamp(x, MARK_MARGIN, math.max(MARK_MARGIN, (el.width or 0) - w - MARK_MARGIN))
+			end,
+			on_quote = if p.on_quote
+				then function()
+					local at = spot:peek()
+					if at then
+						take(p.on_quote, at.text)
+					end
+				end
+				else nil,
+			on_mark = if p.on_mark
+				then function()
+					local at = spot:peek()
+					if at then
+						open_mark(at, at.text)
+					end
+				end
+				else nil,
+		}
+	end)
+	local bubble_ref = ui.ref()
+	local function Bubble(m: any): Node
+		local el = box:peek()
+		local lw = if el and el.width then el.width else 0
+		local lh = if el and el.height then el.height else 0
+		local w = math.min(MARK_BUBBLE_W, math.max(240, lw - 2 * MARK_MARGIN))
+		return MarkCard.Bubble {
+			id = "preview-mark-bubble",
+			ref = bubble_ref,
+			send_id = "preview-mark-send",
+			cancel_id = "preview-mark-cancel",
+			w = w,
+			top = function(): number
+				local cur = marking:get()
+				if not cur then
+					return MARK_MARGIN
+				end
+				local bh = bubble_ref.height or 168
+				local below = (cur.bottom_edge or cur.y or 0) + MARK_CLEAR
+				local over = (cur.top_edge or 0) - MARK_CLEAR - bh
+				local most = math.max(MARK_MARGIN, lh - bh - MARK_MARGIN)
+				local y = if cur.under and below <= most then below else over
+				return math.max(MARK_MARGIN, math.min(y, most))
+			end,
+			left = function(): number
+				local cur = marking:get()
+				if not cur then
+					return MARK_MARGIN
+				end
+				local bw = bubble_ref.width or w
+				local x = if cur.left then cur.left else (cur.right or lw) - bw
+				return math.clamp(x, MARK_MARGIN, math.max(MARK_MARGIN, lw - bw - MARK_MARGIN))
+			end,
+			kind = "file",
+			label = Marks.label({ kind = "file", path = p.path }),
+			text = m.text,
+			value = Marks.draft,
+			on_submit = submit_mark,
+			on_cancel = function()
+				local m = marking:peek()
+				close_mark()
+				-- (A fixture's stand-in selection is not the host's: the bar
+				-- goes back to where the bubble stood.)
+				local d = MARK_SELECTION_DEMO:peek()
+				if type(d) == "table" and not d.clear then
+					if m then
+						spot:set {
+							text = m.text,
+							y = m.y,
+							left = m.left,
+							right = m.right,
+							top_edge = m.top_edge,
+							bottom_edge = m.bottom_edge,
+							under = m.under,
+							offset = m.offset,
+						}
+					end
+					return
+				end
+				ui.after(0, settle)
+			end,
+		}
+	end
+	return SelectionMenu {
+		w_full = true,
+		h_full = true,
+		more = if can then offers else nil,
+		on_release = if can
+			then function()
+				-- (A turn on: the release ends the gesture first. A fixture's
+				-- stand-in selection is not the host's: nothing to re-read.)
+				if MARK_SELECTION_DEMO:peek() ~= nil then
+					return
+				end
+				ui.after(0, settle)
+			end
+			else nil,
+		ui.div {
+			ref = box,
+			relative = true,
+			w_full = true,
+			h_full = true,
+			ui.scroll {
+				w_full = true,
+				h_full = true,
+				scrollbar = true,
+				items = "center",
+				offset = offset,
+				ui.column {
+					w_full = true,
+					-- (A Markdown file reads wider than chat prose: its
+					-- measure is the viewer's own, not the transcript's
+					-- 660.)
+					max_w = 1000,
+					px = "$space.6",
+					py = "$space.5",
+					Markdown {
+						text = function(): string
+							return p.text:get()
+						end,
+						image = p.picture,
+						open = p.on_link,
+						-- A task's box: the text's own `[ ]` ticked, an edit
+						-- like any (saved as one is). Not in a file that
+						-- can't be saved.
+						task = p.task,
+					},
+				},
+			},
+			-- What a selection offers.
+			ui.presence(function()
+				return if spot:get() then "shown" else nil
+			end, function()
+				return Action {}
+			end, {
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				pointer_events = "none",
+			}),
+			-- The bubble a mark's comment is written in.
+			ui.presence(function()
+				return if marking:get() then "shown" else nil
+			end, function()
+				local m = marking:peek()
+				if not m then
+					return ui.column {}
+				end
+				return Bubble(m)
+			end, {
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				pointer_events = "none",
+			}),
+		},
+	}
+end)
 
 local function component(props: Props): Node
 	local doc_of = props.doc
@@ -1590,6 +1982,17 @@ local function component(props: Props): Node
 			block_view = props.block_view,
 			on_add_block = props.on_add_block,
 			on_block_moved = props.on_block_moved,
+			on_quote = if props.on_quote
+				then function(sel: any)
+					(props.on_quote :: any)(path, sel)
+				end
+				else nil,
+			on_mark = if props.on_mark
+				then function(sel: any, comment: string)
+					(props.on_mark :: any)(path, sel, comment)
+				end
+				else nil,
+			mark_source = { kind = "file", path = path },
 			on_save = function(t: string)
 				if props.on_save then
 					props.on_save(path, t)
@@ -1721,44 +2124,35 @@ local function component(props: Props): Node
 		if k == "markdown" then
 			return ui.presence(rendered, function(on: boolean): Node
 				if on then
-					return SelectionMenu { w_full = true, h_full = true, ui.scroll {
-						w_full = true,
-						h_full = true,
-						scrollbar = true,
-						items = "center",
-						ui.column {
-							w_full = true,
-							-- (A Markdown file reads wider than chat prose: its
-							-- measure is the viewer's own, not the transcript's
-							-- 660.)
-							max_w = 1000,
-							px = "$space.6",
-							py = "$space.5",
-							Markdown {
-								text = function(): string
-									return text:get()
-								end,
-								image = if props.picture
-									then function(src: string): string?
-										return (props.picture :: any)(doc_.path, src)
-									end
-									else nil,
-								open = if props.on_link
-									then function(target: string)
-										(props.on_link :: any)(doc_.path, target)
-									end
-									else nil,
-								-- A task's box: the text's own `[ ]` ticked, an edit
-								-- like any (saved as one is). Not in a file that
-								-- can't be saved.
-								task = if readonly or file_readonly
-									then nil
-									else function(k: number, done: boolean)
-										text:set(tick_task(text:peek(), k, done))
-									end,
-							},
-						},
-					} }
+					return MarkdownPreview {
+						path = doc_.path,
+						text = text,
+						picture = if props.picture
+							then function(src: string): string?
+								return (props.picture :: any)(doc_.path, src)
+							end
+							else nil,
+						on_link = if props.on_link
+							then function(target: string)
+								(props.on_link :: any)(doc_.path, target)
+							end
+							else nil,
+						task = if readonly or file_readonly
+							then nil
+							else function(k: number, done: boolean)
+								text:set(tick_task(text:peek(), k, done))
+							end,
+						on_quote = if props.on_quote
+							then function(sel: any)
+								(props.on_quote :: any)(doc_.path, sel)
+							end
+							else nil,
+						on_mark = if props.on_mark
+							then function(sel: any, comment: string)
+								(props.on_mark :: any)(doc_.path, sel, comment)
+							end
+							else nil,
+					}
 				end
 				return code("markdown", doc_.path, file_readonly)
 			end, {

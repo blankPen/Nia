@@ -141,15 +141,194 @@ fn process_is_alive(_pid: i64) -> bool {
 /// look at. What recovery never does is dispatch the ticket again — that is
 /// the one thing that could produce a second worker.
 pub fn recover_stale(store: &BotStore, owner: &str) -> Vec<Recovery> {
+    recover_stale_while(store, owner, |_| false)
+}
+
+/// Recover the stale attempts nobody is holding, except those whose worker
+/// session is still alive.
+///
+/// A lease can run out while its worker is still running: the watcher fell
+/// behind the journal broadcast and missed its heartbeats. Recovering that
+/// attempt would release the lease under a live worker and park the ticket
+/// on an owner question ("is this session still running?") that nobody can
+/// answer. `still_running` lets the caller (which has the sessions engine)
+/// say the session is alive; such a lease is renewed instead, and the watcher
+/// picks it up again on its next heartbeat.
+pub fn recover_stale_while(
+    store: &BotStore,
+    owner: &str,
+    still_running: impl Fn(&DispatchLease) -> bool,
+) -> Vec<Recovery> {
     let stale = stale_leases(store, owner);
     if stale.is_empty() {
         return Vec::new();
     }
-    match store.recover_leases(&stale) {
-        Ok(recovered) => recovered,
+    let mut to_recover = Vec::new();
+    for lease in stale {
+        if lease.owner == owner
+            && still_running(&lease)
+            && matches!(store.heartbeat(&lease.attempt_key, LEASE), Ok(true))
+        {
+            tracing::info!(
+                target: "nia::bot",
+                ticket = %lease.ticket_id,
+                attempt = %lease.attempt_key,
+                "lease: renewed for a worker session that is still running"
+            );
+            crate::activity::info("bot", "lease.renewed", format!("执行租约 {} 对应的会话仍在运行，已续期", lease.ticket_id))
+                .trace(super::dispatch::ticket_trace(store, &lease.ticket_id))
+                .ticket(lease.ticket_id.clone())
+                .chat(lease.worker_chat_id.clone().unwrap_or_default())
+                .data(serde_json::json!({"attemptKey": lease.attempt_key, "owner": lease.owner}))
+                .emit();
+            continue;
+        }
+        to_recover.push(lease);
+    }
+    if to_recover.is_empty() {
+        return Vec::new();
+    }
+    match store.recover_leases(&to_recover) {
+        Ok(recovered) => {
+            for recovery in &recovered {
+                match recovery {
+                    Recovery::Requeued { ticket_id, attempt } => {
+                        crate::activity::warn("bot", "lease.recovered", format!("工单 {ticket_id} 的执行器未启动，已放回队列（第 {attempt} 次尝试）"))
+                            .trace(super::dispatch::ticket_trace(store, ticket_id))
+                            .ticket(ticket_id.clone())
+                            .data(serde_json::json!({"outcome": "requeued", "attempt": attempt}))
+                            .emit();
+                    }
+                    Recovery::Waiting { ticket_id, attempt, chat_id } => {
+                        let mut waiting = crate::activity::warn("bot", "lease.recovered", format!("工单 {ticket_id} 的执行会话可能仍在运行，标记为等待人工（第 {attempt} 次尝试）"))
+                            .trace(super::dispatch::ticket_trace(store, ticket_id))
+                            .ticket(ticket_id.clone())
+                            .data(serde_json::json!({"outcome": "waiting", "attempt": attempt}));
+                        if let Some(chat) = chat_id {
+                            waiting = waiting.chat(chat.clone());
+                        }
+                        waiting.emit();
+                    }
+                }
+            }
+            recovered
+        }
         Err(error) => {
             tracing::warn!(target: "nia::bot", %error, "lease: recovery failed");
+            crate::activity::error("bot", "lease.recover_failed", "执行租约恢复失败")
+                .ok(false)
+                .error(error.to_string())
+                .emit();
             Vec::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nia_bot::{Bot, BotPolicy, CheckoutMode, NewTicket, ProjectBinding};
+    use nia_proto::HarnessId;
+
+    fn store_with_ticket() -> (BotStore, String) {
+        let store = BotStore::open_in_memory().unwrap();
+        let now = Utc::now();
+        let bot = Bot {
+            id: "bot_1".into(),
+            name: "Desk".into(),
+            folder: "desk".into(),
+            harness: HarnessId::Mock,
+            model: None,
+            home_chat_id: None,
+            policy: BotPolicy::default(),
+            projects: vec![ProjectBinding {
+                space_id: "space_1".into(),
+                alias: "nia".into(),
+                base_branch: "main".into(),
+                checkout: CheckoutMode::Worktree,
+                instructions: String::new(),
+            }],
+            paused: false,
+            avatar: None,
+            device_id: None,
+            created_at: now,
+            updated_at: now,
+        };
+        store.upsert_bot(&bot).unwrap();
+        let ticket = store
+            .create_ticket(&NewTicket {
+                bot_id: "bot_1".into(),
+                title: "fix".into(),
+                branch_slug: String::new(),
+                brief: "b".into(),
+                done_means: "tests pass".into(),
+                request: "r".into(),
+                project: bot.projects[0].clone(),
+                requester: None,
+                completion_policy: Default::default(),
+            })
+            .unwrap();
+        (store, ticket.id)
+    }
+
+    fn expired_lease(store: &BotStore, ticket_id: &str, owner: &str) -> DispatchLease {
+        let lease = store
+            .claim_ticket(ticket_id, "evt", owner, Duration::from_secs(0))
+            .unwrap()
+            .expect("claim");
+        store
+            .attach_worker(&lease.attempt_key, "chat_1", Duration::from_secs(0))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        lease
+    }
+
+    #[test]
+    fn a_stale_lease_whose_worker_is_still_running_is_renewed() {
+        let (store, ticket_id) = store_with_ticket();
+        let lease = expired_lease(&store, &ticket_id, "engine_1");
+        assert!(
+            stale_leases(&store, "engine_1")
+                .iter()
+                .any(|stale| stale.attempt_key == lease.attempt_key),
+            "the lease ran out"
+        );
+
+        let recovered = recover_stale_while(&store, "engine_1", |lease| {
+            lease.worker_chat_id.as_deref() == Some("chat_1")
+        });
+        assert!(recovered.is_empty(), "a live worker is not recovered: {recovered:?}");
+        let ticket = store.ticket(&ticket_id).unwrap().unwrap();
+        assert_eq!(ticket.status, nia_proto::bot::TicketStatus::Running);
+        assert!(ticket.need.is_none(), "no owner question is parked on the ticket");
+        assert!(
+            stale_leases(&store, "engine_1")
+                .iter()
+                .all(|stale| stale.attempt_key != lease.attempt_key),
+            "the renewed lease is alive again"
+        );
+    }
+
+    #[test]
+    fn a_stale_lease_without_a_live_worker_still_waits_for_a_person() {
+        let (store, ticket_id) = store_with_ticket();
+        let lease = expired_lease(&store, &ticket_id, "engine_1");
+        let recovered = recover_stale_while(&store, "engine_1", |_| false);
+        assert_eq!(
+            recovered,
+            vec![Recovery::Waiting {
+                ticket_id: ticket_id.clone(),
+                attempt: 1,
+                chat_id: Some("chat_1".into()),
+            }]
+        );
+        let ticket = store.ticket(&ticket_id).unwrap().unwrap();
+        assert_eq!(ticket.status, nia_proto::bot::TicketStatus::Waiting);
+        assert!(ticket.need.is_some());
+        assert!(
+            stale_leases(&store, "engine_1")
+                .iter()
+                .all(|stale| stale.attempt_key != lease.attempt_key)
+        );
     }
 }

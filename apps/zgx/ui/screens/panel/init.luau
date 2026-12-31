@@ -676,6 +676,14 @@ local CHIP_H = 28
 local LABEL_MAX = 160
 local SLOT = 20
 local CHIP_INSET = (CHIP_H - SLOT) / 2
+
+-- Shows a worker tab's chat on the left as the page's session (screens/bots/worker_left).
+local function open_worker_left(tab: Tab)
+	local ok, mod = pcall(require, "@app/screens/bots/worker_left")
+	if ok and mod and mod.open then
+		mod.open(tab.chat, { title = tab.title })
+	end
+end
 -- The band of its tabs, at the top of its card: as tall as a code pane's head, its
 -- tabs as far in from the card's sides as from its top.
 local BAND_H = Dock.head()
@@ -1322,6 +1330,16 @@ M.Panel = ui.component(function(props: Props): Node
 						table.insert(entries, e)
 					end
 				end
+				if tab.kind == "worker" and tab.chat and tab.chat ~= "" then
+					table.insert(entries, { separator = true })
+					table.insert(entries, {
+						label = ui.t("bots.worker_left.open"):get(),
+						icon = "split-columns",
+						on_select = function()
+							open_worker_left(tab)
+						end,
+					})
+				end
 				return entries
 			end,
 			ui.row {
@@ -1429,6 +1447,22 @@ M.Panel = ui.component(function(props: Props): Node
 					text_size = "$font.size.sm",
 					weight = "$font.weight.medium",
 				},
+				-- A worker's way onto the left, as an ordinary session of
+				-- its own, with its workspace and terminal (screens/bots/worker_left).
+				ui.show(function(): boolean
+					return tab.kind == "worker" and tab.chat ~= nil and tab.chat ~= ""
+				end, IconButton {
+					id = `panel-tab-{id}-open-left`,
+					icon = "split-columns",
+					label = ui.t("bots.worker_left.open"),
+					tooltip = ui.t("bots.worker_left.open_tooltip"):get(),
+					tooltip_side = "bottom",
+					size = "sm",
+					tone = "quiet",
+					on_click = function()
+						open_worker_left(tab)
+					end,
+				}),
 				-- Its end: × under the pointer; else a dot while unsaved, or
 				-- whether a side chat awaits a person or is at work.
 				ui.row {

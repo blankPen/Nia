@@ -1,12 +1,9 @@
 //! The resident session binder: keeps each open ticket's state in sync with
 //! its worker session's live facts.
 //!
-//! A ticket row stores only the control plane (queued / open / closed, the
-//! gate it waits on, evidence). The displayed status is always derived by
-//! [`nia_bot::projection::project`] from that control plane plus the live
-//! `Sessions` row — never written independently by watcher, reconcile, RPC or
-//! a Bot tool. [`sync`] is the single write path: it projects, persists the
-//! result and emits report events for real transitions.
+//! The ledger owns lifecycle decisions. [`sync`] projects worker facts and
+//! persists them against the snapshot it read; a read-only view must not
+//! present an uncommitted lifecycle change as a decision.
 //!
 //! Binding is decoupled from dispatch leases: as long as a ticket is open and
 //! has a `worker_chat_id`, the watcher/binder keeps observing the chat's
@@ -114,6 +111,14 @@ pub fn worker_is_active(deps: &BotDeps, ticket: &Ticket) -> bool {
     else {
         return false;
     };
+    worker_chat_is_active(deps, chat_id)
+}
+
+/// Whether the session behind `chat_id` still has work in flight.
+///
+/// The same liveness test as [`worker_is_active`], for callers that only
+/// have the chat id (lease recovery holding a `DispatchLease`).
+pub fn worker_chat_is_active(deps: &BotDeps, chat_id: &str) -> bool {
     deps.sessions.turn_in_flight(chat_id)
         || deps.sessions.session_status(chat_id).is_some_and(|session| {
             matches!(
@@ -178,6 +183,20 @@ pub fn ticket_view(deps: &BotDeps, ticket: &Ticket) -> TicketView {
         }
         _ => project(ticket, None, delivery.as_ref()),
     };
+    let awaiting_binding = chat_id.is_none()
+        && store.live_dispatch(&ticket.id).ok().flatten().is_some_and(|lease| {
+            lease.state == nia_bot::DISPATCH_CLAIMED
+        });
+    if (view.status.is_closed() && !ticket.status.is_closed())
+        || awaiting_binding
+        || (super::verified::enabled(ticket) && (ticket.paused || ticket.archived))
+    {
+        view.status = ticket.status;
+        view.control_stage = ticket.control_stage;
+        view.need = ticket.need.clone();
+        view.review_pending = ticket.review_pending;
+        view.ticket = ticket.clone();
+    }
     if super::verified::enabled(ticket) {
         view.outcome = Some(outcome_view(deps, ticket, &view));
     }
@@ -191,6 +210,12 @@ fn outcome_view(deps: &BotDeps, ticket: &Ticket, view: &TicketView) -> TicketOut
         ("paused", "已暂停", "自动动作已暂停；核对后可继续或取消。")
     } else {
         match view.status {
+            nia_proto::bot::TicketStatus::Done if ticket.result.as_ref().is_some_and(|result| result.manual_confirmation) => {
+                ("manually-accepted", "人工确认完成", "你接受了当前结果；这不代表 CI 已通过或 PR 已合并。")
+            }
+            nia_proto::bot::TicketStatus::Done if ticket.result.as_ref().is_some_and(|result| result.merged) => {
+                ("verified", "已核验并合并", "当前证据满足约定；PR 已自动合并。")
+            }
             nia_proto::bot::TicketStatus::Done => {
                 ("verified", "已核验", "当前证据满足约定；未自动合并。")
             }
@@ -215,9 +240,9 @@ fn outcome_view(deps: &BotDeps, ticket: &Ticket, view: &TicketView) -> TicketOut
             },
         }
     };
-    let (source, observed, summary) = deps.bot.store().events(&ticket.id).ok()
+    let (source, observed, summary, current_version) = deps.bot.store().events(&ticket.id).ok()
         .and_then(|events| events.into_iter().rev().find(|event| {
-            event.data.get("verifiedRevision").is_some()
+            event.data["verifiedRevision"].is_object()
         }).and_then(|event| {
             let proof = &event.data["verifiedRevision"];
             let checked = proof.get("checkedAt").and_then(|value| {
@@ -229,10 +254,13 @@ fn outcome_view(deps: &BotDeps, ticket: &Ticket, view: &TicketView) -> TicketOut
                 .unwrap_or("github").to_owned();
             let head = proof.get("head").and_then(|value| value.as_str()).unwrap_or_default();
             let base = proof.get("base").and_then(|value| value.as_str()).unwrap_or_default();
-            Some((provider, checked, format!("提交 {} → 基线 {}", short_sha(head), short_sha(base))))
+            let current_version = proof["goalRevision"].as_u64().is_none_or(|revision| revision == ticket.goal_revision)
+                && proof["controlRevision"].as_u64().is_none_or(|revision| revision.saturating_add(1) == ticket.control_revision)
+                && proof["resultRevision"].as_u64().is_none_or(|revision| revision.saturating_add(1) == ticket.result_revision);
+            Some((provider, checked, format!("提交 {} → 基线 {}", short_sha(head), short_sha(base)), current_version))
         }))
-        .unwrap_or_else(|| ("未记录".to_owned(), None, "还没有当前提交的核验记录".to_owned()));
-    let fresh = kind == "verified" && observed.is_some();
+        .unwrap_or_else(|| ("未记录".to_owned(), None, "还没有当前提交的核验记录".to_owned(), false));
+    let fresh = kind == "verified" && observed.is_some() && current_version;
     let evidence = Some(TicketEvidenceView {
         source,
         freshness: if fresh { "fresh" } else if observed.is_some() { "stale" } else { "unknown" }.into(),
@@ -276,8 +304,8 @@ pub fn sync(
     let previous = store.ticket(ticket_id).ok().flatten()?;
     let closed = previous.status.is_closed() || previous.control_stage == ControlStage::Closed;
     if closed {
-        if let Some(seq) = last_seq {
-            let _ = store.set_ticket_seq(ticket_id, seq);
+        if let (Some(seq), Some(fact)) = (last_seq, fact) {
+            let _ = store.advance_worker_cursor(ticket_id, &fact.chat_id, seq);
         }
         return None;
     }
@@ -301,8 +329,11 @@ pub fn sync(
     let delivery = store.delivery_record(ticket_id).ok().flatten();
     let effective = with_live_session_need(deps, &previous, fact_ref);
     let view = project(&effective, Some(fact_ref), delivery.as_ref());
-    match store.apply_projection(
-        ticket_id,
+    if fact_ref.chat_id != chat_id.as_deref().unwrap_or_default() {
+        return None;
+    }
+    match store.apply_current_projection(
+        &previous,
         &projection_of(&view),
         last_seq,
         actor,

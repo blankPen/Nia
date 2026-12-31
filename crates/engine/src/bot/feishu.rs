@@ -438,11 +438,22 @@ pub fn ingest_message(
     let admitted = store.admits_inbound_event(&event)
         .map_err(|error| ChannelError::Failed(format!("admit feishu event: {error}")))?;
     if !admitted {
+        crate::activity::info("bot", "channel.rejected", "渠道消息未通过接收规则")
+            .trace(super::channel::inbound_trace(&event))
+            .ok(false)
+            .data(serde_json::json!({"bindingId": event.binding_id, "eventId": event.event_id}))
+            .emit();
         return Ok(None);
     }
     let claimed = store.claim_inbound_event(&event)
         .map_err(|error| ChannelError::Failed(format!("claim feishu event: {error}")))?;
-    if !claimed { return Ok(None); }
+    if !claimed {
+        crate::activity::debug("bot", "channel.duplicate", "重复渠道事件已忽略")
+            .trace(super::channel::inbound_trace(&event))
+            .data(serde_json::json!({"bindingId": event.binding_id, "eventId": event.event_id}))
+            .emit();
+        return Ok(None);
+    }
     Ok(Some(event))
 }
 

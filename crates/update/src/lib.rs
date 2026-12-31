@@ -44,6 +44,8 @@ pub mod windows;
 
 pub mod channel;
 pub mod desktop;
+#[cfg(target_os = "macos")]
+pub mod signing;
 pub mod transaction;
 pub use channel::Channel;
 pub use transaction::{UpdateReport, UpdateState};
@@ -1554,6 +1556,14 @@ pub async fn stage_mac_app(
         let _ = std::fs::remove_dir_all(&dir);
         return Err(err);
     }
+    // Re-sign with this Mac's stable identity before the update replaces the
+    // installed app: same designated requirement, so TCC permissions
+    // (Screen Recording, Accessibility, Microphone) carry over.
+    #[cfg(target_os = "macos")]
+    if let Err(err) = crate::signing::ensure_mac_bundle_signed(&unpacked) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(err).context("signing the new app with this Mac's local identity");
+    }
     std::fs::rename(&unpacked, &staged)
         .with_context(|| format!("moving {} into place", staged.display()))?;
     let _ = std::fs::remove_dir_all(&unpack);
@@ -1665,6 +1675,11 @@ pub(crate) fn swap_mac_bundles(incoming: &Path, bundle: &Path) -> anyhow::Result
 /// old bundle is restored if the second rename fails.
 pub fn apply_mac_app(staged: &Path, bundle: &Path) -> anyhow::Result<()> {
     require_mac_app_update_platform()?;
+    // A bundle staged by an older version may still be ad-hoc signed; sign it
+    // now so the swap keeps the permissions either way.
+    #[cfg(target_os = "macos")]
+    crate::signing::ensure_mac_bundle_signed(staged)
+        .context("signing the staged app with this Mac's local identity")?;
     let parent = bundle
         .parent()
         .context("app bundle has no parent directory")?;

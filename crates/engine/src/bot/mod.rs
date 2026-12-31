@@ -26,16 +26,24 @@ pub mod lease;
 pub mod memory;
 pub mod model_sync;
 pub mod native;
+mod merge_risk;
+mod outcome_action;
 pub mod outbox;
 pub mod prompt;
+pub(crate) mod question;
 pub mod provider_sources;
 pub mod reporter;
 pub mod reconcile;
 pub mod rotate;
 pub mod scheduler;
+pub mod scheduled;
+pub mod scheduled_webhook;
 pub mod service;
+pub mod skills;
 pub mod supervisor;
 pub mod tasks;
+pub(crate) mod tool_notice;
+mod triage;
 mod verified;
 pub mod watcher;
 pub mod worktrees;
@@ -45,7 +53,7 @@ use std::sync::Arc;
 
 use nia_bot::{BotStore, StoreError};
 use nia_doc::SyncedBot;
-use nia_proto::bot::{BotSummary, BotTaskSummary, InboxItem, TicketStatus, TicketSummary};
+use nia_proto::bot::{BotSummary, BotTaskSummary, InboxItem, ScheduledTask, TicketStatus, TicketSummary};
 use tokio::sync::watch;
 
 use crate::EngineError;
@@ -61,6 +69,7 @@ pub struct BotHost {
     /// This engine's name for itself in the ledger. Dispatches are leased to
     /// it, so a lease held by another name belongs to an engine that is gone.
     owner: String,
+    triage_slot: Arc<tokio::sync::Semaphore>,
     /// The ledger as lists, for the three watch streams. Every mutation calls
     /// [`BotHost::notify`]; a watcher that missed a frame still reads the
     /// whole list next time, so a lost send only costs a refresh.
@@ -68,6 +77,8 @@ pub struct BotHost {
     tickets: watch::Sender<Vec<TicketSummary>>,
     tasks: watch::Sender<Vec<BotTaskSummary>>,
     inbox: watch::Sender<Vec<InboxItem>>,
+    /// Scheduled tasks (due times, last-run excerpts) as the task list shows them.
+    scheduled: watch::Sender<Vec<ScheduledTask>>,
     /// Set once the engine is assembled: the registry mirror for this
     /// device's Bots and the source of peers' Bots.
     workspace: Arc<std::sync::Mutex<Option<crate::WorkspaceHost>>>,
@@ -115,16 +126,19 @@ impl BotHost {
         let (tickets, _) = watch::channel(Vec::new());
         let (tasks, _) = watch::channel(Vec::new());
         let (inbox, _) = watch::channel(Vec::new());
+        let (scheduled, _) = watch::channel(Vec::new());
         let avatar_dir = store_root.join("bot-avatars");
         let host = Self {
             store,
             root,
             avatar_dir,
             owner,
+            triage_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             bots,
             tickets,
             tasks,
             inbox,
+            scheduled,
             workspace: Arc::new(std::sync::Mutex::new(None)),
             remote: Arc::new(std::sync::Mutex::new(Vec::new())),
             mirrored: Arc::new(std::sync::Mutex::new(None)),
@@ -341,6 +355,11 @@ impl BotHost {
         self.inbox.subscribe()
     }
 
+    /// Scheduled tasks as the scheduled tasks screen lists them.
+    pub fn watch_scheduled_tasks(&self) -> watch::Receiver<Vec<ScheduledTask>> {
+        self.scheduled.subscribe()
+    }
+
     /// Rebuild the watched lists from the ledger. Cheap enough to call after
     /// every write; an unreadable ledger keeps the last good lists.
     pub fn notify(&self) {
@@ -550,6 +569,12 @@ impl BotHost {
         }
         if let Ok(inbox) = self.store.inbox_items() {
             self.inbox.send_replace(inbox);
+        }
+        if let Ok(mut scheduled) = self.store.scheduled_tasks() {
+            for task in &mut scheduled {
+                scheduled_webhook::decorate_task(task);
+            }
+            self.scheduled.send_replace(scheduled);
         }
     }
 }

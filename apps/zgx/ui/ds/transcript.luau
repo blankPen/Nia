@@ -56,12 +56,14 @@ local Delegation = require("@self/delegation")
 local tree_line = require("@self/tree_line")
 local status = require("@self/status")
 local Working = require("@self/working")
-local Mark = require("@self/mark")
 local glass = require("@self/glass")
 local Badge = require("@self/badge").Badge
 local control = require("@self/control")
 local Quote = require("@self/quote")
 local SelectionMenu = require("@self/selection_menu")
+local Mark = require("@self/mark")
+local Marks = require("@self/marks")
+local MarkCard = require("@self/mark_card")
 local Rail = require("@self/rail")
 local Ruler = require("@self/ruler")
 local motion = require("@self/motion")
@@ -79,10 +81,16 @@ export type Message = {
 	-- strip; `props.tickets` draws it, so it scrolls with the conversation.)
 	-- ("ticket": a hidden issue receipt/status reminder from the engine,
 	-- drawn as its own marker, never as the person's bubble.)
-	role: "user" | "assistant" | "switch" | "wake" | "tickets" | "ticket",
+	-- ("mark": a person's mark on a passage of the conversation: the
+	-- passage quoted and the comment they wrote about it, drawn as a card
+	-- of its own, never as their bubble. Sent to the agent at once; the
+	-- host splits it from the prompt it went as, src/chat.rs `split_marks`.)
+	role: "user" | "assistant" | "switch" | "wake" | "tickets" | "ticket" | "mark",
 	text: string,
 	-- A person's: what came with it.
 	attachments: { UserMessage.Attachment }?,
+	-- A mark's: the passage it is about, the comment, and who said it.
+	marks: { MarkCard.Mark }?,
 	-- When it was sent, or a reply settled ("Jul 1, 4:12 PM"), and the
 	-- words its Copy copies: under it, shown on hover. A reply being
 	-- written has neither yet.
@@ -123,8 +131,9 @@ export type Message = {
 	to_mark: Mark.Name?,
 	-- A person's that another chat sent: which, and its title when it was sent.
 	sender: { chat: string, title: string }?,
-	-- A ticket notice marker's ticket: which ticket and what happened.
-	ticket: { kind: string, id: string, title: string, detail: string? }?,
+	-- A ticket notice marker's ticket: which ticket and what happened
+	-- (`at`: when a heartbeat was triggered, for its quiet tip).
+	ticket: { kind: string, id: string, title: string, detail: string?, hint: string?, at: string? }?,
 }
 
 export type Props = {
@@ -143,6 +152,10 @@ export type Props = {
 	-- What a selection's Quote does with it. Without it, a selection offers
 	-- nothing.
 	on_attach: ((q: Quote.Quote) -> ())?,
+	-- What a selection's Mark does with it: sends the mark (the passage and
+	-- the comment written in the bubble beside it) as a message of its own.
+	-- Without it, a selection offers Quote alone.
+	on_mark: ((mk: MarkCard.Mark) -> ())?,
 	-- A prompt that wasn't delivered, sent again (by its id).
 	on_retry: ((id: string) -> ())?,
 	-- What an unfinished turn's foot says in its working word's place, when
@@ -325,6 +338,8 @@ local ROW_ESTIMATE: any = {
 local WORD, ACTION, CLEAR, MARGIN, FOOT = 26, 32, 6, 8, 46
 -- How often a shown action looks whether the selection is still there.
 local WATCH = 200
+-- The comment bubble's widest, and its room either side.
+local BUBBLE_W = 380
 
 -- The room left under the conversation's last row, over what floats at its
 -- foot: Nia's (transcript.rs, the fade band and 8).
@@ -359,6 +374,13 @@ local LANE_TOP = 8
 -- The messages copied a moment ago (each for 1.2 s, then gone): one map,
 -- holding only those, not a state per message.
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
+
+-- The comment being written for a mark (ds/marks' shared draft), and a
+-- fixture's stand-in for the host's text selection (the offscreen audit
+-- has no pointer to drag): `{ mode = "bar" | "bubble", row = "a1", … }`.
+-- Production leaves it nil; the host reads the real selection.
+local MARK_DRAFT = Marks.draft
+local SELECTION_DEMO = ui.shared("transcript.selection_demo", nil :: any)
 
 local function strip(m: Message, row: State<Message>, hovered: () -> boolean): Node
 	local mine = m.role == "user"
@@ -489,22 +511,94 @@ end
 local function ticket_notice(m: Message, max_w: number): Node
 	local t = m.ticket or {}
 	local kind = t.kind or "receipt"
+	-- A failed tool call says three things (which action, why, what next), so
+	-- it gets a small multi-line card instead of the one-line pill: still a
+	-- quiet marker of its own, never a bubble from the person.
+	if kind == "tool_failure" then
+		return ui.row {
+			role = "group",
+			label = locale.t("ds.transcript.ticket_tool_failure"),
+			w_full = true,
+			justify = "center",
+			ui.column {
+				class = "message message-ticket message-tool-failure",
+				provide = { message = m.id },
+				align = "start",
+				gap = "$space.1",
+				py = "$space.2",
+				px = "$space.3",
+				max_w = max_w,
+				rounded = "$radius.lg",
+				bg = "$nia.tone.danger.wash",
+				border = 1,
+				border_color = "$nia.tone.danger.edge",
+				selectable = false,
+				ui.row {
+					gap = "$space.2",
+					items = "center",
+					min_w = 0,
+					Badge { locale.t("ds.transcript.ticket_tool_failure"), tone = "danger", size = "sm" },
+					ui.text {
+						t.title or "",
+						literal = true,
+						wrap = true,
+						min_w = 0,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						color = "$text.secondary",
+					},
+				},
+				if t.detail and t.detail ~= "" then
+					ui.text {
+						`原因：{t.detail}`,
+						literal = true,
+						wrap = true,
+						min_w = 0,
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						color = "$text.secondary",
+					}
+				else
+					nil,
+				if t.hint and t.hint ~= "" then
+					ui.text {
+						`下一步：{t.hint}`,
+						literal = true,
+						wrap = true,
+						min_w = 0,
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						color = "$text.tertiary",
+					}
+				else
+					nil,
+			},
+		}
+	end
 	local tone = if kind == "waiting" or kind == "blocked" or kind == "needs_decision"
 		then "warning"
-		elseif kind == "failure" then "danger"
+		elseif kind == "failure" or kind == "exception" or kind == "warning" then "danger"
 		elseif kind == "verified" then "success"
-		elseif kind == "progress" then "neutral"
+		elseif kind == "progress" or kind == "delivery" or kind == "task" then "neutral"
 		else "info"
 	local key = if kind == "waiting"
 		then "ds.transcript.ticket_waiting"
 		elseif kind == "blocked" then "ds.transcript.ticket_blocked"
 		elseif kind == "failure" then "ds.transcript.ticket_failure"
+		elseif kind == "exception" then "ds.transcript.ticket_exception"
+		elseif kind == "delivery" then "ds.transcript.ticket_delivery"
+		elseif kind == "task" then "ds.transcript.ticket_task"
+		elseif kind == "warning" then "ds.transcript.ticket_warning"
+		elseif kind == "heartbeat" then "ds.transcript.ticket_heartbeat"
+		elseif kind == "notice" then "ds.transcript.ticket_notice"
 		elseif kind == "progress" then "ds.transcript.ticket_progress"
 		elseif kind == "verified" then "ds.transcript.ticket_verified"
 		elseif kind == "needs_decision" then "ds.transcript.ticket_needs_decision"
 		else "ds.transcript.ticket_receipt"
 	local heading = t.id or ""
-	if t.title and t.title ~= "" then
+	if kind == "heartbeat" and t.at and t.at ~= "" then
+		heading = locale.s("ds.transcript.ticket_heartbeat_at", { at = t.at })
+	elseif t.title and t.title ~= "" then
 		heading = if heading ~= "" then `{heading} · {t.title}` else t.title
 	end
 	return ui.row {
@@ -2648,14 +2742,16 @@ local function Transcript(props: Props): Node
 		end
 		local floor = el.height - foot() - ACTION - (if away:peek() then FOOT else MARGIN)
 		local below = b.y + b.h + CLEAR - el.y
+		local top_edge = t.y - el.y
+		local bottom_edge = b.y + b.h - el.y
 		if below <= floor then
-			return { y = below, right = b.x + b.w - el.x }
+			return { y = below, right = b.x + b.w - el.x, top_edge = top_edge, bottom_edge = bottom_edge, under = true }
 		end
 		local above = t.y - CLEAR - ACTION - el.y
 		if above >= MARGIN then
-			return { y = above, left = t.x - el.x }
+			return { y = above, left = t.x - el.x, top_edge = top_edge, bottom_edge = bottom_edge, under = false }
 		end
-		return { y = floor, right = b.x + b.w - el.x }
+		return { y = floor, right = b.x + b.w - el.x, top_edge = top_edge, bottom_edge = bottom_edge, under = false }
 	end
 	-- What a selection quotes: from its first word, whoever said it.
 	local function quote_of(s: any): Quote.Quote
@@ -2667,14 +2763,14 @@ local function Transcript(props: Props): Node
 		-- Where it was said: its message's time, when it lies in one.
 		local final = if s.bottom then row_at(s.bottom.y + s.bottom.h / 2) else nil
 		local from = if said and first == final then said.at else nil
-		return { text = lead .. s.text, who = who(s), from = from }
+		return { text = lead .. s.text, who = who(s), from = from, msg = if first then first.m.id else nil }
 	end
 	local function settle()
 		local s = read()
 		local at = if s then place(s) else nil
 		if at then
 			local q = quote_of(s)
-			at.text, at.who, at.from, at.offset = q.text, q.who, q.from, offset:peek()
+			at.text, at.who, at.from, at.msg, at.offset = q.text, q.who, q.from, q.msg, offset:peek()
 		end
 		spot:set(at)
 	end
@@ -2683,6 +2779,44 @@ local function Transcript(props: Props): Node
 		SelectionMenu.clear()
 		if q and act then
 			act(q)
+		end
+	end
+	-- The mark being written: the passage and where it came from, and the
+	-- bubble standing where the selection's action stood (until a scroll
+	-- takes it away, as it does the action).
+	local marking = ui.state(`transcript_marking{kept}`, nil :: any)
+	local mark_draft = MARK_DRAFT
+	local function open_mark(at: any, q: any)
+		spot:set(nil)
+		mark_draft:set("")
+		marking:set {
+			text = q.text,
+			who = q.who,
+			from = q.from,
+			msg = q.msg,
+			y = at.y,
+			left = at.left,
+			right = at.right,
+			top_edge = at.top_edge,
+			bottom_edge = at.bottom_edge,
+			under = at.under,
+			offset = offset:peek(),
+		}
+	end
+	local function close_mark()
+		marking:set(nil)
+		mark_draft:set("")
+	end
+	local function submit_mark(comment: string)
+		local m = marking:peek()
+		if not m or not string.find(comment, "%S") then
+			return
+		end
+		local mk = { text = m.text, comment = comment, who = m.who, from = m.from, msg = m.msg }
+		close_mark()
+		SelectionMenu.clear()
+		if props.on_mark then
+			props.on_mark(mk)
 		end
 	end
 	-- What the bar offers, in the selection's menu (which then stands for it).
@@ -2699,6 +2833,18 @@ local function Transcript(props: Props): Node
 				end,
 			})
 		end
+		if props.on_mark then
+			table.insert(out, {
+				label = locale.s("ds.transcript.mark"),
+				icon = "tag",
+				on_select = function()
+					local at = place(s)
+					if at then
+						open_mark(at, q)
+					end
+				end,
+			})
+		end
 		return out
 	end
 	-- A scroll takes it away: it no longer stands by what it offers.
@@ -2710,47 +2856,37 @@ local function Transcript(props: Props): Node
 			spot:set(nil)
 		end
 	end)
+	ui.effect(function()
+		local m = marking:get()
+		if m and math.abs(offset:get() - m.offset) > 1 then
+			close_mark()
+		end
+	end)
 	local Action = ui.component(function(): Node
 		local pill = ui.ref()
 		-- However the selection went (a press elsewhere, a key, its row
 		-- rebuilt), the action goes with it.
 		ui.every(WATCH, function()
-			if read() == nil then
+			if read() == nil and SELECTION_DEMO:peek() == nil then
 				spot:set(nil)
 				return false
 			end
 			return true
 		end)
-		local function word(text: Label, label: Label, act: ((q: Quote.Quote) -> ())?): Node
-			return ui.button {
-				label = label,
-				h = WORD,
-				px = "$nia.space.snug",
-				-- A pill in a pill, its curve parallel to the bar's.
-				rounded = "$radius.full",
-				bg = "#00000000",
-				color = "$text.primary",
-				text_size = "$font.size.sm",
-				weight = "$font.weight.medium",
-				cursor = "pointer",
-				hover = { bg = "$hover" },
-				active = { bg = "$pressed" },
-				on_click = function()
-					local at = spot:peek()
-					take(act, if at then { text = at.text, who = at.who, from = at.from } else nil)
-				end,
-				text,
-			}
-		end
 		-- Where it stands: the last place it was given, so it fades out there.
 		local stood: any = nil
 		local function standing(): any
 			stood = spot:get() or stood
 			return stood
 		end
-		local bar: ContainerProps = {
+		return MarkCard.Bar {
 			ref = pill,
-			absolute = true,
+			quote_id = "transcript-quote",
+			mark_id = "transcript-mark",
+			quote_label = locale.t("ds.transcript.attach"),
+			quote_hint = locale.t("ds.transcript.attach_hint"),
+			mark_label = locale.t("ds.transcript.mark"),
+			mark_hint = locale.t("ds.transcript.mark_hint"),
 			top = function(): number
 				local at = standing()
 				return if at then at.y else 0
@@ -2765,14 +2901,118 @@ local function Transcript(props: Props): Node
 				local x = if at.left then at.left else at.right - w
 				return math.clamp(x, MARGIN, math.max(MARGIN, (list.width or 0) - w - MARGIN))
 			end,
-			gap = "$nia.space.hair",
-			items = "center",
-			shadow = "$shadow.md",
-			selectable = false,
-			word(locale.t("ds.transcript.attach"), locale.t("ds.transcript.attach_hint"), props.on_attach),
+			on_quote = function()
+				if props.on_attach then
+					local at = spot:peek()
+					take(props.on_attach, if at then { text = at.text, who = at.who, from = at.from } else nil)
+				end
+			end,
+			on_mark = if props.on_mark
+				then function()
+					local at = spot:peek()
+					if at then
+						open_mark(at, { text = at.text, who = at.who, from = at.from, msg = at.msg })
+					end
+				end
+				else nil,
 		}
-		control.contain(glass.style(bar, "menu"), { radius = "$radius.full", inset = "$nia.space.hair", border = 1 })
-		return ui.row(bar)
+	end)
+	-- The bubble a mark's comment is written in, beside the selection it was
+	-- opened from (under it, or over it when the view's foot is near).
+	local mark_box = ui.ref()
+	local function mark_standing(): any
+		return marking:get()
+	end
+	local function MarkBubble(m: any): Node
+		local el = list:peek()
+		local lw = if el and el.width then el.width else 0
+		local lh = if el and el.height then el.height else 0
+		local w = math.min(BUBBLE_W, math.max(240, lw - 2 * MARGIN))
+		return MarkCard.Bubble {
+			ref = mark_box,
+			send_id = "mark-send",
+			cancel_id = "mark-cancel",
+			w = w,
+			top = function(): number
+				local cur = mark_standing()
+				if not cur then
+					return MARGIN
+				end
+				local bh = mark_box.height or 168
+				local below = (cur.bottom_edge or cur.y or 0) + CLEAR
+				local over = (cur.top_edge or 0) - CLEAR - bh
+				local most = math.max(MARGIN, lh - foot() - bh - MARGIN)
+				local y = if cur.under and below <= most then below else over
+				return math.max(MARGIN, math.min(y, most))
+			end,
+			left = function(): number
+				local cur = mark_standing()
+				if not cur then
+					return MARGIN
+				end
+				local bw = mark_box.width or w
+				local x = if cur.left then cur.left else (cur.right or lw) - bw
+				return math.clamp(x, MARGIN, math.max(MARGIN, lw - bw - MARGIN))
+			end,
+			text = m.text,
+			who = m.who,
+			from = m.from,
+			value = mark_draft,
+			on_submit = submit_mark,
+			on_cancel = function()
+				close_mark()
+				SelectionMenu.clear()
+			end,
+		}
+	end
+	-- (A fixture's stand-in for a text selection: the offscreen audit has
+	-- no pointer to drag one. Nothing in the app sets it.)
+	ui.effect(function()
+		local d = SELECTION_DEMO:get()
+		if type(d) ~= "table" then
+			return
+		end
+		local function run(): boolean
+			local r = rows[d.row]
+			local el = list:peek()
+			local row_el = r and r.outer:peek()
+			if not el or not row_el or not row_el.y or not el.y then
+				return false
+			end
+			local top = (row_el.y - el.y) + (d.inset or 20)
+			local bottom = top + (d.h or 22)
+			local at = {
+				y = bottom + CLEAR,
+				right = (el.width or 0) - MARGIN - (d.right or 80),
+				top_edge = top,
+				bottom_edge = bottom,
+				under = true,
+				offset = offset:peek(),
+			}
+			if d.mode == "bubble" then
+				spot:set(nil)
+				mark_draft:set(d.draft or "")
+				marking:set {
+					text = d.text or "",
+					who = d.who,
+					from = d.from,
+					msg = d.row,
+					y = at.y,
+					right = at.right,
+					top_edge = top,
+					bottom_edge = bottom,
+					under = true,
+					offset = at.offset,
+				}
+			else
+				at.text, at.who, at.from, at.msg = d.text or "", d.who, d.from, d.row
+				spot:set(at)
+			end
+			return true
+		end
+		if not run() then
+			ui.after(50, run)
+		end
 	end)
 	-- Away from the end long enough to mean it: a moment's leaving isn't,
 	-- nor a send's glide (it steps off the end to rise to it again).
@@ -2793,6 +3033,51 @@ local function Transcript(props: Props): Node
 		end
 	end)
 
+	-- A mark's way back to what it is about: the message it was selected
+	-- in is scrolled to and washed in the accent for a moment (the first
+	-- message of the selection, when it ran over several).
+	local lit = ui.state(`transcript_lit{kept}`, "")
+	local lit_seq = 0
+	local function flash(id: string)
+		lit_seq += 1
+		local seq = lit_seq
+		lit:set(id)
+		ui.after(1800, function()
+			if lit_seq == seq then
+				lit:set("")
+			end
+		end)
+	end
+	local function locate(mk: MarkCard.Mark)
+		local target: string? = mk.msg
+		local index = if target then messages:index_of("id", target) else nil
+		if not index then
+			-- (An older mark without its message's id: by its time and its
+			-- first words.)
+			local head = string.match(mk.text or "", "^[^\n]+") or ""
+			for i = 1, messages:len() do
+				local m = messages:at(i)
+				if m and (mk.from == nil or m.at == mk.from) and type(m.text) == "string" and head ~= "" and string.find(m.text, head, 1, true) then
+					target = m.id
+					index = i
+					break
+				end
+			end
+		end
+		local el = list:peek()
+		if not target or not index or not el then
+			return
+		end
+		flash(target)
+		local r = rows[target]
+		local row_el = r and r.outer:peek()
+		if row_el and row_el.y and el.y and el.height then
+			local off = (row_el.y - el.y) - math.min(el.height * 0.25, 160)
+			offset:set(math.max(0, offset:peek() + off))
+		else
+			el:scroll_to_row(index, { align = "center" })
+		end
+	end
 	local function row(m: Message, index: State<number>, state: State<Message>): Node
 		local mine = m.role == "user"
 		-- A caller's own row at the end of the message stream (the Bot main
@@ -2941,6 +3226,12 @@ local function Transcript(props: Props): Node
 			min_h = need,
 			ui.column {
 				ref = inner,
+				-- A mark's way back to its passage: the message lit for a
+				-- moment as the view arrives at it.
+				bg = function(): string?
+					return if lit:get() == m.id then "$nia.tone.accent.wash" else nil
+				end,
+				rounded = "$radius.lg",
 				-- A prompt's own inner height (its words and strip, excluding
 				-- its top gap and any runway): `need()` adds the live top gap
 				-- (SEAM_GAP or TURN_GAP) so a switch seam arriving above never
@@ -2973,6 +3264,24 @@ local function Transcript(props: Props): Node
 						waiting_line(state, nil, props.turn_state),
 					}
 					elseif m.role == "tickets" then tickets_row()
+					elseif m.role == "mark" then ui.column {
+						hook = "chat.message.mark",
+						class = "message message-mark",
+						provide = { message = m.id },
+						w_full = true,
+						-- (Only marks: their chips, as a message carries them, no
+						-- bubble.)
+						UserMessage {
+							id = m.id,
+							text = "",
+							marks = m.marks,
+							on_locate = locate,
+							now = function(): any
+								return state:get()
+							end,
+						},
+						waiting_line(state, props.on_retry, props.turn_state),
+					}
 					elseif mine then ui.column {
 						hook = "chat.message.prompt",
 						-- What it is, for a plugin's selector (and the
@@ -2984,6 +3293,10 @@ local function Transcript(props: Props): Node
 						UserMessage {
 							id = m.id,
 							text = m.text,
+							-- (Its marks, as the chips the composer showed,
+							-- above the words.)
+							marks = m.marks,
+							on_locate = locate,
 							attachments = m.attachments,
 							-- (Its pictures follow the message: sent from here,
 							-- this Mac's files, then the chat's copies.)
@@ -3288,6 +3601,25 @@ local function Transcript(props: Props): Node
 			enter = motion.transition { opacity = { 0, 1 }, y = { 4, 0 }, duration = 160, ease = motion.ENTER_EASE },
 			exit = motion.transition { opacity = 0, duration = 90 },
 		}),
+		-- The bubble a mark's comment is written in.
+		ui.presence(function()
+			return if marking:get() then "shown" else nil
+		end, function()
+			local m = marking:peek()
+			if not m then
+				return ui.column {}
+			end
+			return MarkBubble(m)
+		end, {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			pointer_events = "none",
+			enter = motion.transition { opacity = { 0, 1 }, y = { 4, 0 }, duration = 140, ease = motion.ENTER_EASE },
+			exit = motion.transition { opacity = 0, duration = 90 },
+		}),
 		-- Away from the end: the way back, over the list's foot.
 		ui.row {
 			absolute = true,
@@ -3438,6 +3770,9 @@ return {
 	-- (`math.huge` is the end too since zgx beff48c5b; a finite one also
 	-- reads as a plain number in state.)
 	PAST_END = PAST_END,
+	-- The comment being written for a mark (the bubble's field): shared, so
+	-- a fixture can type into it as a person would.
+	mark_draft = MARK_DRAFT,
 	-- A prompt sent from here (a new chat's first, sent through the host):
 	-- its turn holds the runway once it shows.
 	sent_here = mark_sent,

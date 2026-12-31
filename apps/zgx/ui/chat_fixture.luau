@@ -455,6 +455,14 @@ ui.command {
 			{ id = "bot-wait", role = "user", text = "[Issue 等待] NIA-91 · 补录说明\nworker 会话 `worker-25` 需要你处理。\n原因：需要确认口径。\nIssue 状态变化，请主动查看 Issue：bot_ticket_get NIA-91。" },
 			{ id = "bot-blocked", role = "user", text = "[Issue 卡住] NIA-92 · 归档整理\nIssue 没能开工：缺少基线分支。\n已在 Issue 面板标记为等你决定。修正后可以让我重试这个 Issue。\nIssue 状态变化，请主动查看 Issue：bot_ticket_get NIA-92。" },
 			{ id = "bot-fail", role = "user", text = "[Issue 失败] NIA-91 · 补录说明\nworker 会话 `worker-25` 没有完成。\n原因：worker 超时。\nIssue 状态变化，请主动查看 Issue：bot_ticket_get NIA-91。" },
+			{ id = "bot-exception", role = "user", text = "[Issue 异常] NIA-82 · 删除 Issues 列表面板中无用的「新建 issue」加号\nPR https://github.com/blankPen/nia/pull/999：PR 存在合并冲突\nworker 仍在运行，未重复派单\nworker 会话 `worker-82`；完整证据见 Issue：bot_ticket_get NIA-82" },
+			{ id = "bot-delivery", role = "user", text = "[Issue 交付] NIA-82 · 删除 Issues 列表面板中无用的「新建 issue」加号\nPR https://github.com/blankPen/nia/pull/999：PR CI 已通过\n已记录交付状态\nworker 会话 `worker-82`；完整证据见 Issue：bot_ticket_get NIA-82" },
+			{ id = "bot-task", role = "user", text = "[后台任务回报] task-7 · 夜间巡检\n后台任务已完成。\n简述：无异常。\n完整结果见：bot_task_get task-7" },
+			{ id = "bot-notice-hb", role = "user", text = "[心跳] Repo keeper\n触发时间：2026-12-29 09:00\nNIA-24 已完成并合入；NIA-25 等待确认。\n建议：\n- 查看 NIA-25：等待确认口径" },
+			{ id = "bot-legacy-hb", role = "user", text = "[心跳] 这是 Bot 的定时巡检，不是用户消息，也没有用户原话。职责：汇总未结工单的进展、风险和下一步建议。完成后必须调用 bot_heartbeat_submit 提交结构化结果。" },
+			{ id = "bot-notice-model", role = "user", text = "原生前台模型 `old-model` 已不在在线模型目录中，已自动切换为 `new-model`。" },
+			{ id = "bot-notice-channel", role = "user", text = "[Channel 投递失败] 心跳 已重试 3 次仍未送达。错误：timeout。请检查 Channel 配置、凭据或网络。" },
+			{ id = "bot-notice-handover", role = "user", text = "[换脑] 主会话交接：之前的上下文在这里。" },
 			{ id = "bot-tools-only", role = "assistant", text = "", model = "Opus", blocks = { { id = "bot-tools-2", kind = "tools", tools = { { id = "bot-tool-2", kind = "read_chat", verb = "read_chat", target = "worker-24" }, { id = "bot-tool-3", kind = "send_message", verb = "send_message", target = "worker-24" } } } } },
 			{ id = "bot-wake", role = "wake", text = "" },
 			{ id = "bot-a2", role = "assistant", text = "我会在 Issue 完成后汇总结果。NIA-24 已开工，NIA-25 等你决定，NIA-24A 只是编号。", model = "Opus" },
@@ -491,6 +499,49 @@ ui.command {
 		route.open_session(id)
 	end,
 }
+-- A failed frontdesk tool call (the quote check rejected it): the engine
+-- appended a visible error marker naming the action, the real reason and the
+-- next step, next to the Bot's own vague reply.
+ui.command {
+	id = "bot_tool_failure",
+	title = "Open a Bot main chat with a failed tool call",
+	run = function()
+		local id = "bot-tool-fail-home"
+		META[id] = { title = "Bot project", project = "atlas", model = "opus", effort = "high", access = "full", plan = false }
+		TRANSCRIPTS[id] = {
+			{ id = "tool-fail-u1", role = "user", text = "开" },
+			{ id = "tool-fail-a1", role = "assistant", text = "抱歉，刚才那一下我没接住", model = "Opus" },
+			{
+				id = "bot-tool-failure-turn1-0",
+				role = "assistant",
+				text = "[工具调用失败] 新建 Issue「把主会话工具调用失败做成工单」\n原因：request 必须逐字引用本轮用户原话。请复制完整原文，把你的理解写进 brief，无法确认时先询问用户。\n下一步：把你的要求按原话完整重发一次，或直接说「重试」；Bot 下一轮会按你的原话重新执行。",
+				model = "Opus",
+			},
+		}
+		bots.now:set({
+			state = "ready",
+			bots = {
+				{ id = "bot-main", name = "Repo keeper", folder = "repo-keeper", harness = "claude-code", soulSummary = "Keeps the relay's tests green.", homeChatId = id, projectCount = 1, runningTickets = 0, todoTickets = 0, paused = false, avatar = "preset:orbit" },
+			},
+		})
+		bots.tickets_now:set({ state = "ready", tickets = {} })
+		local now = table.clone(sessions.now:peek() :: any)
+		local chats = table.clone(now.chats or {})
+		local found = false
+		for _, existing in chats do
+			if existing.id == id then
+				found = true
+			end
+		end
+		if not found then
+			table.insert(chats, { id = id, title = "Bot project", project = "atlas", device = "mac", updated = 0, created = 0, bot_id = "bot-main" })
+		end
+		now.chats = chats
+		sessions.now:set(now)
+		route.open_session(id)
+	end,
+}
+
 -- Run in the app itself (its Rust host installed, as `zgx inspect` drives
 -- it), the host writes `chat.session` too: it never opened this chat (the
 -- stub above did), so an engine frame (WatchSessions, WatchChats, the engine
@@ -728,6 +779,8 @@ stub.deny = function(id: string, request: string)
 end
 stub.answer = function(id: string, request: string, answer: any)
 	note(`answer:{id}:{request}:{table.concat(answer.values or {}, "+")}`)
+	-- (The host resolves the input part, so the overlay closes.)
+	publish(id, { ask = ui.null })
 end
 -- A queued message sent on (steered in): noted; `steer_fails` makes the
 -- next one not go.
@@ -1159,6 +1212,190 @@ ui.command {
 		}
 	end,
 }
+-- Marks on the transcript (NIA-92): a short exchange to mark, the mark
+-- cards a Bot main chat shows (role "mark", pushed as the host would give
+-- them), and a stand-in for a text selection so the offscreen pictures
+-- can show the bar and the comment bubble.
+local MARK_TURN = {
+	{ id = "x1", role = "user", text = "重连逻辑要怎么拆？现在 relay 一断线就整条会话重建，体验很差。", at = "Sep 8, 1:40 PM", copy = "重连逻辑要怎么拆？" },
+	{
+		id = "x2",
+		role = "assistant",
+		model = "Opus",
+		at = "Sep 8, 1:43 PM",
+		text = "建议分两步走：\n\n先保留现有会话，断线期间不销毁它，重连成功后继续复用；再把退避重试抽成独立的模块，单独测试。\n\n这样改动面最小，回滚也容易。",
+		copy = "建议分两步走：先保留现有会话……",
+	},
+	{
+		id = "x3",
+		role = "assistant",
+		model = "Opus",
+		at = "Sep 8, 1:44 PM",
+		text = "具体到实现，先把退避的初始间隔和最大间隔写成配置项，然后让 transport 层在重连失败时按指数退避重试。\n\n配置项默认值要和 relay 端保持一致。",
+		copy = "具体到实现，先把退避的初始间隔……",
+	},
+}
+local MARK_SELECTED = "先把退避的初始间隔和最大间隔写成配置项，然后让 transport 层在重连失败时按指数退避重试。"
+local mark_demo_seq = 0
+ui.command {
+	id = "mark_thread",
+	title = "A short Bot exchange to mark",
+	run = function()
+		TRANSCRIPTS.s2 = MARK_TURN
+		publish("s2", { title = "重连逻辑怎么拆" })
+		route.open_session("s2")
+		if opened == "s2" then
+			store.messages:set(MARK_TURN)
+		end
+	end,
+}
+ui.command {
+	id = "mark_rows",
+	title = "Two marked comments in the conversation",
+	run = function()
+		store.messages:push {
+			id = "mk1",
+			role = "mark",
+			text = "",
+			at = "Sep 8, 1:45 PM",
+			marks = {
+				{
+					text = "先保留现有会话，断线期间不销毁它，重连成功后继续复用",
+					comment = "断线期间用户还在输入怎么办？旧会话里的待发送内容会丢吗？",
+					who = "Opus",
+					from = "Sep 8, 1:43 PM",
+					msg = "x2",
+				},
+			},
+		}
+		store.messages:push {
+			id = "mk2",
+			role = "mark",
+			text = "",
+			at = "Sep 8, 1:46 PM",
+			marks = {
+				{
+					text = MARK_SELECTED,
+					comment = "同意，但默认值要和 relay 的当前配置对齐，别一边 1 秒一边 2 秒。",
+					who = "Opus",
+					from = "Sep 8, 1:44 PM",
+					msg = "x3",
+				},
+			},
+		}
+	end,
+}
+ui.command {
+	id = "mark_composer",
+	title = "Marks waiting on the composer's strip",
+	run = function()
+		chat.shared.attach_mark {
+			text = "先保留现有会话，断线期间不销毁它，重连成功后继续复用。",
+			comment = "断线期间用户还在输入怎么办？旧会话里的待发送内容会丢吗？",
+			who = "Opus",
+			from = "Sep 8, 1:43 PM",
+			msg = "x2",
+		}
+		chat.shared.attach_mark {
+			text = "let mut backoff = Duration::from_secs(1);",
+			comment = "退避上限为什么放在这里？放到配置文件里是不是更好调？",
+			who = "src/app.rs:12-14",
+			kind = "file",
+		}
+	end,
+}
+ui.command {
+	id = "mark_sent",
+	title = "A message sent with its marks under it",
+	run = function()
+		store.messages:push {
+			id = "mk3",
+			role = "user",
+			text = "看下这两个问题",
+			at = "Sep 8, 1:47 PM",
+			copy = "看下这两个问题",
+			marks = {
+				{
+					text = "let mut backoff = Duration::from_secs(1);",
+					comment = "退避上限为什么放在这里？放到配置文件里是不是更好调？",
+					who = "src/app.rs:12-14",
+					kind = "file",
+				},
+				{
+					text = "error: failed to connect to relay at 127.0.0.1:28654",
+					comment = "重连失败时是不是应该先回退到本地缓存？",
+					who = "terminal:term-1 · dev server",
+					kind = "terminal",
+				},
+			},
+		}
+	end,
+}
+ui.command {
+	id = "mark_bar",
+	title = "A passage selected: the bar offers Quote and Mark",
+	run = function()
+		mark_demo_seq += 1
+		ui.shared("transcript.selection_demo", nil):set {
+			seq = mark_demo_seq,
+			mode = "bar",
+			row = "x3",
+			inset = 24,
+			h = 22,
+			right = 360,
+			text = MARK_SELECTED,
+			who = "Opus",
+			from = "Sep 8, 1:44 PM",
+		}
+	end,
+}
+ui.command {
+	id = "mark_bubble",
+	title = "The comment bubble open beside the selection",
+	run = function()
+		mark_demo_seq += 1
+		ui.shared("transcript.selection_demo", nil):set {
+			seq = mark_demo_seq,
+			mode = "bubble",
+			row = "x3",
+			inset = 24,
+			h = 22,
+			right = 360,
+			text = MARK_SELECTED,
+			who = "Opus",
+			from = "Sep 8, 1:44 PM",
+			draft = "同意，但默认值要和 relay 的当前配置对齐，别一边 1 秒一边 2 秒。",
+		}
+	end,
+}
+ui.command {
+	id = "mark_clear",
+	title = "Clear the fixture's stand-in selection",
+	run = function()
+		ui.shared("transcript.selection_demo", nil):set(nil)
+	end,
+}
+ui.command {
+	id = "mark_typed",
+	title = "Type a comment into the mark bubble",
+	run = function()
+		require("@ds/transcript").mark_draft:set("同意，但默认值要和 relay 的当前配置对齐，别一边 1 秒一边 2 秒。")
+	end,
+}
+ui.command {
+	id = "locale_zh",
+	title = "Chinese words",
+	run = function()
+		require("@app/screens/language").chosen:set("zh-Hans")
+	end,
+}
+ui.command {
+	id = "locale_en",
+	title = "English words",
+	run = function()
+		require("@app/screens/language").chosen:set("en")
+	end,
+}
 ui.command {
 	id = "ask_question",
 	title = "The agent asks a question",
@@ -1226,6 +1463,57 @@ ui.command {
 						options = {
 							{ value = "unit", label = "Unit tests", detail = "The fast ones." },
 							{ value = "lint", label = "Lint", detail = "Formatting and warnings." },
+						},
+					},
+				},
+			})
+		end
+	end,
+}
+-- A question from the Bot in its own main chat: the Bot's `bot_ask_question`
+-- travels as the session's existing MessagePart::Input, so the same
+-- composer overlay renders it (no Bot-specific card).
+ui.command {
+	id = "bot_ask_question",
+	title = "The Bot asks a question in its main chat",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "bot-q1",
+					kind = "question",
+					question = {
+						header = "合并确认",
+						text = "PR #231 检查全过，要合并吗？",
+						options = {
+							{ value = "合并 PR", label = "合并 PR" },
+							{ value = "先不合并", label = "先不合并" },
+						},
+					},
+				},
+			})
+		end
+	end,
+}
+
+-- A Bot question where several options may be chosen (multiSelect = true).
+ui.command {
+	id = "bot_ask_question_multi",
+	title = "The Bot asks a multiple-choice question in its main chat",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "bot-q2",
+					kind = "question",
+					question = {
+						header = "发布范围",
+						text = "这次发布要带哪些改动？",
+						multi = true,
+						options = {
+							{ value = "合并 PR", label = "合并 PR" },
+							{ value = "更新文档", label = "更新文档" },
+							{ value = "先不合并", label = "先不合并" },
 						},
 					},
 				},

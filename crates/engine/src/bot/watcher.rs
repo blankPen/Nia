@@ -40,6 +40,15 @@ const INTERRUPT_GRACE: std::time::Duration = std::time::Duration::from_secs(120)
 /// it depended on has ended.
 const HELD_FALLBACK_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// Minimum gap between activity syncs driven by token/tool events.
+///
+/// Every sync re-projects the ticket, rewrites the worker snapshot and
+/// notifies the Bot. Doing that for every token made the watcher fall behind
+/// the journal broadcast (1024 events) and, while it replayed the gap, miss
+/// its own lease heartbeats — the lease then expired under a worker that was
+/// still running.
+const ACTIVITY_SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// What one worker event asks of the watch loop.
 enum Watched {
     /// Keep watching.
@@ -341,14 +350,10 @@ pub(crate) fn backfill_pull_request(
     let Ok(Some(ticket)) = store.ticket_for_worker_chat(chat_id) else {
         return;
     };
-    if super::verified::enabled(&ticket) || store
-        .live_dispatch(&ticket.id)
-        .ok()
-        .flatten()
-        .is_some()
-    {
+    if store.live_dispatch(&ticket.id).ok().flatten().is_some() {
         return;
     }
+    let verified = super::verified::enabled(&ticket);
     let current = ticket
         .result
         .as_ref()
@@ -364,16 +369,26 @@ pub(crate) fn backfill_pull_request(
     }
     updated.merged = false;
     updated.ci_passed = false;
-    if store.record_result(&ticket.id, &updated, "worker").is_ok() {
-        let _ = store.upsert_delivery(&nia_bot::DeliveryRecord {
-            ticket_id: ticket.id.clone(),
-            stage: nia_bot::DeliveryStage::Delivery,
-            pull_request: Some(url),
-            ci_passed: false,
-            review_pending: false,
-            merged: false,
-            updated_at: chrono::Utc::now(),
-        });
+    let recorded = if verified {
+        // The dispatch lease is gone and the resident binder may have
+        // stopped: the journal still carries the PR link, so record it
+        // against the snapshot the ticket has now.
+        store.record_resident_worker_result(&ticket, &updated)
+    } else {
+        store.record_result(&ticket.id, &updated, "worker")
+    };
+    if recorded.is_ok() {
+        if !verified {
+            let _ = store.upsert_delivery(&nia_bot::DeliveryRecord {
+                ticket_id: ticket.id.clone(),
+                stage: nia_bot::DeliveryStage::Delivery,
+                pull_request: Some(url),
+                ci_passed: false,
+                review_pending: false,
+                merged: false,
+                updated_at: chrono::Utc::now(),
+            });
+        }
         host.notify();
     }
 }
@@ -426,6 +441,7 @@ struct WatchState {
     last_seq: u64,
     active: Option<String>,
     turn_settled: bool,
+    last_activity_sync: Option<tokio::time::Instant>,
     stop: bool,
 }
 
@@ -437,17 +453,17 @@ fn spawn_inner(
     claimed_at: Option<std::time::Instant>,
     apply_after: Option<u64>,
 ) {
-    tokio::spawn(async move {
+    let trace = super::dispatch::ticket_trace(deps.bot.store(), &ticket_id);
+    tokio::spawn(crate::activity::in_trace(trace, async move {
         let cursor = apply_after.unwrap_or(0);
         let (replay, mut rx) = match deps.sessions.subscribe(&chat_id, cursor) {
             Ok(subscription) => subscription,
             Err(error) => {
                 tracing::warn!(target: "nia::bot", %chat_id, %error, "watch: cannot subscribe");
                 if let Some(attempt_key) = active.as_deref() {
-                    let _ = deps
-                        .bot
-                        .store()
-                        .end_dispatch(attempt_key, nia_bot::DISPATCH_LOST);
+                    let _ = crate::bot::dispatch::note_worker_failure(
+                        &deps, &ticket_id, Some(&chat_id), Some(attempt_key), "无法订阅 worker 会话",
+                    );
                 }
                 return;
             }
@@ -470,9 +486,16 @@ fn spawn_inner(
             {
                 tracing::debug!(target: "first_word", ticket = %ticket_id, chat = %chat_id,
                     elapsed_ms = started.elapsed().as_millis() as u64, "bot.worker_started");
+                crate::activity::info("bot", "worker.started", "执行器已开始产生会话事件")
+                    .ticket(&ticket_id)
+                    .chat(&chat_id)
+                    .duration(started.elapsed())
+                    .ok(true)
+                    .emit();
             }
         };
         let mut replayed = false;
+        let mut replay_heartbeat = tokio::time::Instant::now();
         for event in &replay {
             if event.seq <= state.last_seq {
                 continue;
@@ -481,6 +504,7 @@ fn spawn_inner(
             state.last_seq = event.seq;
             observe_start(&event.event);
             process(&deps, &ticket_id, &chat_id, &mut state, event, "replay");
+            renew_during_replay(&deps, &mut state, &mut replay_heartbeat);
             if state.stop {
                 break;
             }
@@ -493,6 +517,7 @@ fn spawn_inner(
         // instead of projecting a transient waiting/Review gate.
         let force_working = state.active.is_some() && !replayed;
         sync_state_as(&deps, &ticket_id, &chat_id, &mut state, "bind", force_working);
+        state.last_activity_sync = Some(tokio::time::Instant::now());
         let Some(ticket) = deps.bot.store().ticket(&ticket_id).ok().flatten() else {
             return;
         };
@@ -522,12 +547,21 @@ fn spawn_inner(
                                 }
                             };
                             rx = new_rx;
+                            let mut caught_up = false;
                             for missed in gap {
                                 if missed.seq <= state.last_seq { continue; }
+                                caught_up = true;
                                 state.last_seq = missed.seq;
                                 observe_start(&missed.event);
                                 process(&deps, &ticket_id, &chat_id, &mut state, &missed, "replay");
+                                renew_during_replay(&deps, &mut state, &mut replay_heartbeat);
                                 if state.stop { break; }
+                            }
+                            if caught_up && !state.stop {
+                                // Replay skips the per-token activity syncs;
+                                // project the state the gap ended in once.
+                                sync_state(&deps, &ticket_id, &chat_id, &mut state, "replay");
+                                state.last_activity_sync = Some(tokio::time::Instant::now());
                             }
                             continue;
                         }
@@ -557,7 +591,7 @@ fn spawn_inner(
                     let ticket = deps.bot.store().ticket(&ticket_id).ok().flatten();
                     match ticket {
                         Some(ticket) if ticket.status.is_closed() => {
-                            let _ = deps.bot.store().set_ticket_seq(&ticket_id, state.last_seq);
+                            let _ = deps.bot.store().advance_worker_cursor(&ticket_id, &chat_id, state.last_seq);
                             break;
                         }
                         Some(ticket) if ticket.worker_chat_id.as_deref() != Some(chat_id.as_str()) => {
@@ -566,11 +600,8 @@ fn spawn_inner(
                         None => break,
                         _ => {}
                     }
-                    if state.user_stopped(&deps, &chat_id)
-                        && !deps.sessions.turn_in_flight(&chat_id)
-                        && release_if_stopped(&deps, &ticket_id, &mut state)
-                    {
-                        sync_state(&deps, &ticket_id, &chat_id, &mut state, "status");
+                    if state.user_stopped(&deps, &chat_id) && !deps.sessions.turn_in_flight(&chat_id) {
+                        settle_user_stop(&deps, &ticket_id, &chat_id, &mut state);
                     } else {
                         sync_state(&deps, &ticket_id, &chat_id, &mut state, "status");
                     }
@@ -602,7 +633,9 @@ fn spawn_inner(
                         fail_attempt(&deps, &ticket_id, &chat_id, &mut state, "worker 被中断后没有回来");
                         break;
                     }
-                    if let Some(attempt_key) = state.active.clone() {
+                    if state.user_stopped(&deps, &chat_id) && !deps.sessions.turn_in_flight(&chat_id) {
+                        settle_user_stop(&deps, &ticket_id, &chat_id, &mut state);
+                    } else if let Some(attempt_key) = state.active.clone() {
                         match deps.bot.store().heartbeat(&attempt_key, lease::LEASE) {
                             Ok(true) => {}
                             Ok(false) => {
@@ -626,17 +659,12 @@ fn spawn_inner(
                                 tracing::warn!(target: "nia::bot", %ticket_id, %error, "watch: heartbeat");
                             }
                         }
-                    } else if state.user_stopped(&deps, &chat_id)
-                        && !deps.sessions.turn_in_flight(&chat_id)
-                        && release_if_stopped(&deps, &ticket_id, &mut state)
-                    {
-                        sync_state(&deps, &ticket_id, &chat_id, &mut state, "tick");
                     }
                     if state.stop { break; }
                 }
             }
         }
-    });
+    }));
 }
 
 impl WatchState {
@@ -656,20 +684,18 @@ impl WatchState {
     }
 }
 
-/// If the person stopped the worker, drop the dispatch lease and end the
-/// active attempt (the binding keeps watching, paused, until they resume).
-fn release_if_stopped(deps: &BotDeps, ticket_id: &str, state: &mut WatchState) -> bool {
-    if let Some(attempt_key) = state.active.take() {
-        let _ = deps
-            .bot
-            .store()
-            .end_dispatch(&attempt_key, nia_bot::DISPATCH_FAILED);
-        state.interrupted_at = None;
-        state.held_done = None;
+fn settle_user_stop(deps: &BotDeps, ticket_id: &str, chat_id: &str, state: &mut WatchState) {
+    state.pending_need = None;
+    state.held_done = None;
+    state.interrupted_at = None;
+    sync_state(deps, ticket_id, chat_id, state, "user-stop");
+    let store = deps.bot.store();
+    let stopped = store.ticket(ticket_id).ok().flatten().is_some_and(|ticket| {
+        ticket.status.is_closed() || (ticket.worker_chat_id.as_deref() == Some(chat_id) && ticket.paused)
+    });
+    if stopped && let Some(attempt_key) = state.active.take() {
+        let _ = store.end_dispatch(&attempt_key, nia_bot::DISPATCH_FAILED);
         tracing::info!(target: "nia::bot", %ticket_id, "watch: user stopped the worker; waiting for a person");
-        true
-    } else {
-        false
     }
 }
 
@@ -695,7 +721,7 @@ fn sync_state_as(
     let store = deps.bot.store();
     let ticket = store.ticket(ticket_id).ok().flatten()?;
     if ticket.status.is_closed() || ticket.control_stage == ControlStage::Closed {
-        let _ = store.set_ticket_seq(ticket_id, state.last_seq);
+        let _ = store.advance_worker_cursor(ticket_id, chat_id, state.last_seq);
         state.stop = true;
         return None;
     }
@@ -755,6 +781,26 @@ fn sync_state_as(
         trigger,
     );
     if let Some(applied) = &applied
+        && (applied.ticket.status != ticket.status || applied.ticket.control_stage != ticket.control_stage)
+    {
+        crate::activity::info("bot", "worker.state_changed", "会话事实触发工单状态更新")
+            .bot(&ticket.bot_id)
+            .ticket(ticket_id)
+            .chat(chat_id)
+            .ok(true)
+            .data(serde_json::json!({
+                "trigger": trigger,
+                "statusBefore": ticket.status,
+                "statusAfter": applied.ticket.status,
+                "stageBefore": ticket.control_stage,
+                "stageAfter": applied.ticket.control_stage,
+                "workerStatus": fact.status_label(),
+                "attemptKey": state.active.as_deref(),
+                "journalSeq": state.last_seq,
+            }))
+            .emit();
+    }
+    if let Some(applied) = &applied
         && applied.ticket.status.is_closed()
     {
         state.stop = true;
@@ -767,26 +813,107 @@ fn sync_state_as(
     applied
 }
 
+/// Keep the dispatch lease alive while replaying a journal gap.
+///
+/// Replay runs synchronously inside the select loop, so the ticker cannot
+/// fire until it is done. A lease that runs out mid-replay is released by
+/// recovery; dropping it here too makes the rest of the replay run as a
+/// resident binder instead of writing under a dead attempt key.
+fn renew_during_replay(
+    deps: &BotDeps,
+    state: &mut WatchState,
+    last: &mut tokio::time::Instant,
+) {
+    if last.elapsed() < lease::HEARTBEAT / 2 {
+        return;
+    }
+    *last = tokio::time::Instant::now();
+    let Some(attempt_key) = state.active.clone() else {
+        return;
+    };
+    if matches!(
+        deps.bot.store().heartbeat(&attempt_key, lease::LEASE),
+        Ok(false)
+    ) {
+        state.active = None;
+        state.interrupted_at = None;
+    }
+}
+
+/// Record a verified ticket's worker report.
+///
+/// The lease-fenced write is tried first while an attempt key is held. When
+/// it does not land — the lease was released while the session kept running,
+/// the attempt was superseded, or the watcher is already resident — the
+/// report is recorded as the resident binder, which is fenced on the ticket
+/// snapshot and on no live dispatch. A dead attempt key is dropped so the
+/// rest of the turn runs as the resident binder instead of writing under a
+/// lease that no longer exists.
+fn record_verified_outcome(
+    store: &nia_bot::BotStore,
+    ticket: &nia_proto::bot::Ticket,
+    active: &mut Option<String>,
+    outcome: &TicketResult,
+) -> std::result::Result<nia_proto::bot::Ticket, nia_bot::StoreError> {
+    let keyed = match active.as_deref() {
+        Some(key) => store.record_outcome_worker_result(ticket, key, outcome),
+        None => Ok(ticket.clone()),
+    };
+    match keyed {
+        Ok(updated) if updated.result_revision > ticket.result_revision => Ok(updated),
+        Ok(_) => {
+            *active = None;
+            store.record_resident_worker_result(ticket, outcome)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Project running state from token/tool activity, throttled.
+///
+/// Replay never syncs per event (the caller syncs once when the replay is
+/// done), and live activity syncs at most every [`ACTIVITY_SYNC_INTERVAL`].
+/// The exception is a ticket that is not `running` yet: the first token of
+/// a new turn must flip it right away.
+fn sync_activity(
+    deps: &BotDeps,
+    ticket_id: &str,
+    chat_id: &str,
+    state: &mut WatchState,
+    trigger: &str,
+) {
+    if trigger == "replay" {
+        return;
+    }
+    if state
+        .last_activity_sync
+        .is_some_and(|at| at.elapsed() < ACTIVITY_SYNC_INTERVAL)
+    {
+        let running = deps
+            .bot
+            .store()
+            .ticket(ticket_id)
+            .ok()
+            .flatten()
+            .is_some_and(|ticket| ticket.status == nia_proto::bot::TicketStatus::Running);
+        if running {
+            return;
+        }
+    }
+    state.last_activity_sync = Some(tokio::time::Instant::now());
+    sync_state_as(deps, ticket_id, chat_id, state, trigger, true);
+}
+
 /// A system failure on the active attempt: record it and let the scheduler
 /// decide between a same-worker continuation and a waiting Unblock.
 fn fail_attempt(deps: &BotDeps, ticket_id: &str, chat_id: &str, state: &mut WatchState, reason: &str) {
     let store = deps.bot.store();
-    if let Ok(Some(ticket)) = store.ticket(ticket_id) && super::verified::enabled(&ticket) {
-        if let Some(attempt_key) = state.active.take() {
-            let _ = store.end_dispatch(&attempt_key, nia_bot::DISPATCH_FAILED);
-        }
-        let _ = store.record_verified_wait(&ticket, &format!("worker 未正常结束：{reason}"), true);
-        deps.bot.notify();
-        state.stop = true;
-        return;
-    }
-    let _ = crate::bot::dispatch::note_worker_failure(deps, ticket_id, reason);
-    crate::bot::reporter::report_failure(deps, ticket_id, chat_id, reason);
-    if let Some(attempt_key) = state.active.take() {
-        let _ = deps
-            .bot
-            .store()
-            .end_dispatch(&attempt_key, nia_bot::DISPATCH_FAILED);
+    let attempt_key = state.active.take();
+    let _ = crate::bot::dispatch::note_worker_failure(
+        deps, ticket_id, Some(chat_id), attempt_key.as_deref(), reason,
+    );
+    if !store.ticket(ticket_id).ok().flatten().is_some_and(|ticket| super::verified::enabled(&ticket)) {
+        crate::bot::reporter::report_failure(deps, ticket_id, chat_id, reason);
     }
     state.stop = true;
     let deps_for_tick = deps.clone();
@@ -847,7 +974,7 @@ fn apply_event(
         return Watched::Stop;
     };
     if ticket.status.is_closed() || ticket.control_stage == ControlStage::Closed {
-        let _ = store.set_ticket_seq(ticket_id, state.last_seq);
+        let _ = store.advance_worker_cursor(ticket_id, chat_id, state.last_seq);
         return Watched::Stop;
     }
     if ticket.worker_chat_id.as_deref() != Some(chat_id) {
@@ -875,7 +1002,7 @@ fn apply_event(
         }
         state.last_error = None;
         state.evidence.observe(&event.event);
-        sync_state_as(deps, ticket_id, chat_id, state, trigger, true);
+        sync_activity(deps, ticket_id, chat_id, state, trigger);
         return Watched::Continue;
     }
     state.evidence.observe(&event.event);
@@ -1000,11 +1127,11 @@ fn apply_event(
                                     tracing::info!(target: "nia::bot", %ticket_id, reason, "watch: before-delivery blocked completion");
                                 }
                                 let failure = format!("before-delivery 检查失败：{reason}");
-                                let _ = crate::bot::dispatch::note_worker_failure(deps, ticket_id, &failure);
+                                let attempt_key = state.active.take();
+                                let _ = crate::bot::dispatch::note_worker_failure(
+                                    deps, ticket_id, Some(chat_id), attempt_key.as_deref(), &failure,
+                                );
                                 crate::bot::reporter::report_failure(deps, ticket_id, chat_id, &failure);
-                                if let Some(attempt_key) = state.active.take() {
-                                    let _ = store.end_dispatch(&attempt_key, nia_bot::DISPATCH_FINISHED);
-                                }
                                 state.stop = true;
                                 let deps = deps.clone();
                                 tokio::spawn(async move {
@@ -1013,10 +1140,7 @@ fn apply_event(
                                 return Watched::Stop;
                             }
                             let recorded = if super::verified::enabled(&ticket) {
-                                match state.active.as_deref() {
-                                    Some(key) => store.record_outcome_worker_result(&ticket, key, &outcome),
-                                    None => Ok(ticket.clone()),
-                                }
+                                record_verified_outcome(store, &ticket, &mut state.active, &outcome)
                             } else {
                                 store.record_result(ticket_id, &outcome, "worker")
                             };
@@ -1049,8 +1173,7 @@ fn apply_event(
                 }
                 DoneStatus::Errored => {
                     if state.user_stopped(deps, chat_id) && !deps.sessions.turn_in_flight(chat_id) {
-                        release_if_stopped(deps, ticket_id, state);
-                        sync_state(deps, ticket_id, chat_id, state, "user-stop");
+                        settle_user_stop(deps, ticket_id, chat_id, state);
                         return Watched::Continue;
                     }
                     let reason = error.clone().unwrap_or_else(|| "worker 报错结束".into());
@@ -1060,9 +1183,7 @@ fn apply_event(
                 }
                 DoneStatus::Interrupted => {
                     if state.user_stopped(deps, chat_id) && !deps.sessions.turn_in_flight(chat_id) {
-                        state.pending_need = None;
-                        release_if_stopped(deps, ticket_id, state);
-                        sync_state(deps, ticket_id, chat_id, state, "user-stop");
+                        settle_user_stop(deps, ticket_id, chat_id, state);
                         return Watched::Continue;
                     }
                     // An interrupted turn is not proof the worker stopped: the
@@ -1092,7 +1213,7 @@ fn apply_event(
                     session.status == nia_proto::SessionStatus::Working
                 });
             if working {
-                sync_state_as(deps, ticket_id, chat_id, state, trigger, true);
+                sync_activity(deps, ticket_id, chat_id, state, trigger);
             }
             Watched::Continue
         }
@@ -1627,5 +1748,99 @@ mod tests {
         );
         let other = store.ticket(&other.id).unwrap().unwrap();
         assert_eq!(other.result.unwrap().pull_request, None);
+    }
+
+    #[test]
+    fn a_resident_binder_records_a_verified_report_after_the_lease_is_gone() {
+        use nia_bot::{Bot, BotPolicy, CheckoutMode, NewTicket, ProjectBinding};
+        use nia_proto::HarnessId;
+        use nia_proto::bot::{TicketCompletionPolicy, WorktreeRef};
+        let dir = tempfile::tempdir().unwrap();
+        let host = crate::bot::BotHost::open(dir.path()).unwrap();
+        let store = host.store();
+        let now = chrono::Utc::now();
+        let bot = Bot {
+            id: "bot_1".into(),
+            name: "Desk".into(),
+            folder: "desk".into(),
+            harness: HarnessId::Mock,
+            model: None,
+            home_chat_id: None,
+            policy: BotPolicy::default(),
+            projects: vec![ProjectBinding {
+                space_id: "space_1".into(),
+                alias: "nia".into(),
+                base_branch: "main".into(),
+                checkout: CheckoutMode::Worktree,
+                instructions: String::new(),
+            }],
+            paused: false,
+            avatar: None,
+            device_id: None,
+            created_at: now,
+            updated_at: now,
+        };
+        store.upsert_bot(&bot).unwrap();
+        let new = NewTicket {
+            bot_id: "bot_1".into(),
+            title: "fix".into(),
+            branch_slug: String::new(),
+            brief: "b".into(),
+            done_means: "tests pass".into(),
+            request: "r".into(),
+            project: bot.projects[0].clone(),
+            requester: None,
+            completion_policy: TicketCompletionPolicy::VerifiedPullRequest,
+        };
+        let created = store.create_ticket(&new).unwrap();
+        let lease = store
+            .claim_ticket(&created.id, "evt", host.owner(), std::time::Duration::from_secs(90))
+            .unwrap()
+            .expect("claim");
+        assert!(store
+            .bind_dispatch_worker(
+                &lease,
+                "chat-verified",
+                Some(&WorktreeRef {
+                    path: "/worktrees/verified".into(),
+                    branch: "nia/verified".into(),
+                }),
+                std::time::Duration::from_secs(90),
+            )
+            .unwrap());
+        let ticket = store.ticket(&created.id).unwrap().unwrap();
+        let pr = "https://github.com/blankPen/Nia/pull/220";
+        let outcome = TicketResult {
+            summary: "完成".into(),
+            pull_request: Some(pr.into()),
+            ..Default::default()
+        };
+
+        // With a live attempt the lease-fenced write records the report.
+        let mut active = Some(lease.attempt_key.clone());
+        let recorded = record_verified_outcome(store, &ticket, &mut active, &outcome).unwrap();
+        assert_eq!(recorded.result_revision, ticket.result_revision + 1);
+        assert_eq!(active.as_deref(), Some(lease.attempt_key.as_str()));
+
+        // The lease was released (recovered / finished) while the session
+        // kept running. The stale key no longer writes; the resident binder
+        // still records the report and its PR evidence instead of dropping
+        // them, and drops the dead key.
+        let ticket = store.ticket(&created.id).unwrap().unwrap();
+        store
+            .end_dispatch(&lease.attempt_key, nia_bot::DISPATCH_RELEASED)
+            .unwrap();
+        let outcome = TicketResult {
+            summary: "完成（第二回合）".into(),
+            pull_request: Some(pr.into()),
+            ..Default::default()
+        };
+        let mut active = Some(lease.attempt_key.clone());
+        let recorded = record_verified_outcome(store, &ticket, &mut active, &outcome).unwrap();
+        assert_eq!(recorded.result_revision, ticket.result_revision + 1);
+        let result = recorded.result.expect("result");
+        assert_eq!(result.summary, "完成（第二回合）");
+        assert_eq!(result.pull_request.as_deref(), Some(pr));
+        assert_eq!(active, None);
     }
 }

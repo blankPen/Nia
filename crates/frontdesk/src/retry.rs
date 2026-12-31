@@ -35,7 +35,8 @@ pub fn retryable(error: &ModelError) -> bool {
     match error {
         ModelError::Status { status, .. } => *status == 429 || (500..600).contains(status),
         ModelError::Http(_) => true,
-        ModelError::Protocol(_) | ModelError::Config(_) | ModelError::TruncatedToolCall { .. } => false,
+        ModelError::Protocol(_) | ModelError::Config(_) | ModelError::TruncatedToolCall { .. }
+        | ModelError::NoReply | ModelError::ResponseTimeout => false,
     }
 }
 

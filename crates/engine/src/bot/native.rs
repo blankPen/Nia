@@ -17,17 +17,18 @@ use nia_frontdesk::agent::{Agent, AgentEvent, AgentLimits};
 use nia_frontdesk::context::{
     ContextBudget, ContextLayers, ContextStats, assemble,
 };
-use nia_frontdesk::executor::{ToolContext, ToolExecutor, ToolOutcome};
+use nia_frontdesk::executor::{AskUserFn, InputBridge, ToolContext, ToolExecutor, ToolOutcome};
 use nia_frontdesk::history::{compact, enforce_anchors, extract_anchors};
 use nia_frontdesk::metrics::TurnMetrics;
 use nia_frontdesk::model::{ChatModel, InlineImage, Message};
 use nia_frontdesk::provider::{AnthropicModel, OpenAiCompatModel};
 use nia_frontdesk::retry::RetryingModel;
 use nia_frontdesk::tools::{
-    BOT_HISTORY_SEARCH, BOT_MEMORY_FORGET, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH,
-    BOT_PROJECT_LIST, BOT_TICKET_ANSWER, BOT_TICKET_CANCEL, BOT_TICKET_CREATE, BOT_TICKET_GET,
-    BOT_TICKET_LIST, BOT_TICKET_STEER, BOT_TICKET_UPDATE, BOT_REQUEST_GET, BOT_REQUEST_PLAN,
-    BOT_REQUEST_MATERIALIZE, ToolCall,
+    BOT_ASK_QUESTION, BOT_HISTORY_SEARCH, BOT_MEMORY_FORGET, BOT_MEMORY_REMEMBER,
+    BOT_MEMORY_SEARCH, BOT_PROJECT_LIST, BOT_TICKET_ANSWER, BOT_TICKET_CANCEL,
+    BOT_TICKET_CREATE, BOT_TICKET_GET, BOT_TICKET_LIST, BOT_TICKET_STEER, BOT_TICKET_UPDATE,
+    BOT_REQUEST_GET, BOT_REQUEST_PLAN, BOT_REQUEST_MATERIALIZE, BOT_HEARTBEAT_SUBMIT,
+    BOT_SKILL_INSTALL, BOT_SKILL_LIST, BOT_SKILL_READ, ToolCall,
 };
 use nia_harness::{Harness, HarnessError, RunControls};
 use nia_proto::bot::{
@@ -42,6 +43,7 @@ use crate::bot::memory::{
     self as bot_memory, DEFAULT_RECALL_BUDGET, DEFAULT_RECALL_TOP_K, RememberParams,
 };
 use crate::bot::service::{self, ServiceActor};
+use crate::bot::tool_notice::{ToolAttempt, notices_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
@@ -114,6 +116,7 @@ pub struct NativeTurnOutcome {
     pub corrected: bool,
     pub usage: nia_frontdesk::model::Usage,
     pub tool_calls: Vec<nia_frontdesk::tools::ToolRecord>,
+    pub fallback_reply: bool,
     pub context: ContextStats,
     pub recalled_ids: Vec<String>,
     pub memory_tokens: u32,
@@ -144,8 +147,9 @@ impl TurnLog {
         }
     }
 
-    /// A dedicated log for a separate conversation (a Bot's Channel
-    /// session): same Bot folder and memory, independent model history.
+    /// A dedicated log for a separate conversation (a Bot's Channel or
+    /// heartbeat session): same Bot folder and memory, independent model
+    /// history.
     pub fn for_chat(files: &BotFiles, chat_id: &str) -> Self {
         let safe: String = chat_id
             .chars()
@@ -280,7 +284,7 @@ impl NativeToolbox {
     }
 
     fn allow(&self, ctx: &ToolContext) -> Result<(), ToolOutcome> {
-        if !ctx.authorized || ctx.user_text.trim().is_empty() {
+        if !ctx.authorized || ctx.user_words().trim().is_empty() {
             return Err(ToolOutcome::error(
                 "本轮没有用户原话授权，不能执行这个操作。你只能根据 Issue 事实向用户汇报。",
             ));
@@ -292,16 +296,70 @@ impl NativeToolbox {
 #[async_trait]
 impl ToolExecutor for NativeToolbox {
     async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> ToolOutcome {
-        match self.execute_inner(call, ctx) {
-            Ok(outcome) => outcome,
-            Err(outcome) => outcome,
+        let started = std::time::Instant::now();
+        let trace = self.deps.doc_host.activity_turn_trace(&self.chat_id, &ctx.message_id);
+        crate::activity::info("bot", "tool.call", format!("BOT 调用工具 {}", call.name))
+            .trace(trace.clone())
+            .bot(self.bot.id.clone())
+            .chat(self.chat_id.clone())
+            .data(json!({
+                "tool": call.name,
+                "input": call.input,
+                "turnId": ctx.turn_id,
+                "messageId": ctx.message_id,
+                "source": ctx.source,
+            }))
+            .emit();
+        let outcome = if call.name == BOT_SKILL_INSTALL {
+            match self.skill_install(&call.input, ctx).await {
+                Ok(outcome) => outcome,
+                Err(outcome) => outcome,
+            }
+        } else if call.name == BOT_ASK_QUESTION {
+            match self.ask_question(&call.input, ctx).await {
+                Ok(outcome) => outcome,
+                Err(outcome) => outcome,
+            }
+        } else {
+            match self.execute_inner(call, ctx) {
+                Ok(outcome) => outcome,
+                Err(outcome) => outcome,
+            }
+        };
+        let done = if outcome.is_error {
+            crate::activity::error(
+                "bot",
+                "tool.result",
+                format!(
+                    "工具 {} 失败：{}",
+                    call.name,
+                    crate::activity::truncate_chars(&outcome.content, 120)
+                ),
+            )
+            .error(outcome.content.clone())
+            .ok(false)
+        } else {
+            crate::activity::info("bot", "tool.result", format!("工具 {} 完成", call.name)).ok(true)
         }
+        .trace(trace)
+        .bot(self.bot.id.clone())
+        .chat(self.chat_id.clone())
+        .duration(started.elapsed())
+        .data(json!({
+            "tool": call.name,
+            "isError": outcome.is_error,
+            "receipt": outcome.receipt,
+            "output": crate::activity::truncate_chars(&outcome.content, 1200),
+            "turnId": ctx.turn_id,
+        }));
+        done.emit();
+        outcome
     }
 }
 
 impl NativeToolbox {
     fn actor(&self, ctx: &ToolContext) -> ServiceActor {
-        let mut actor = ServiceActor::bot(ctx.source.clone(), ctx.message_id.clone(), ctx.user_text.clone());
+        let mut actor = ServiceActor::bot(ctx.source.clone(), ctx.message_id.clone(), ctx.user_words());
         actor.authorized = ctx.authorized;
         actor
     }
@@ -326,24 +384,202 @@ impl NativeToolbox {
             n if n == BOT_REQUEST_GET => self.request_get(ctx),
             n if n == BOT_REQUEST_PLAN => self.request_plan(&call.input, ctx),
             n if n == BOT_REQUEST_MATERIALIZE => self.request_materialize(&call.input, ctx),
+            n if n == BOT_HEARTBEAT_SUBMIT => self.heartbeat_submit(&call.input, ctx),
+            n if n == BOT_SKILL_LIST => self.skill_list(),
+            n if n == BOT_SKILL_READ => self.skill_read(&call.input, ctx),
             other => Err(ToolOutcome::error(format!("unknown tool: {other}"))),
         }
     }
 
-    fn ticket_create(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+    fn files(&self) -> BotFiles {
+        BotFiles::new(self.deps.bot.folder(&self.bot.folder))
+    }
+
+    /// 列出 Bot 自己安装的 skill：只读，无用户原话的轮次也能看。
+    fn skill_list(&self) -> Result<ToolOutcome, ToolOutcome> {
+        let skills = nia_bot::skills::discover(&self.files());
+        let list: Vec<Value> = skills
+            .iter()
+            .map(|skill| {
+                json!({
+                    "name": skill.name,
+                    "description": skill.description,
+                    "modelInvocable": skill.model_invocable,
+                    "userInvocable": skill.user_invocable,
+                    "path": skill.file.to_string_lossy(),
+                    "resources": skill.resources(),
+                })
+            })
+            .collect();
+        Ok(ToolOutcome::ok(json!({ "skills": list }).to_string()))
+    }
+
+    /// 读一个 skill 的正文。设置了 disable-model-invocation 的 skill 只在
+    /// 用户本轮显式 `/名称` 调用时才允许读。
+    fn skill_read(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        let name = arg_str(args, "name")
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| ToolOutcome::error("name is required"))?;
+        let skills = nia_bot::skills::discover(&self.files());
+        let Some(skill) = skills.iter().find(|skill| skill.name == name) else {
+            let available: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
+            return Err(ToolOutcome::error(if available.is_empty() {
+                format!("没有名为「{name}」的 skill（当前还没有安装任何 skill）")
+            } else {
+                format!("没有名为「{name}」的 skill，可用的有：{}", available.join("、"))
+            }));
+        };
+        let invoked = nia_bot::skills::parse_invocation(&ctx.user_text, &skills)
+            .is_some_and(|invoked| invoked.name == skill.name);
+        if !skill.model_invocable && !invoked {
+            return Err(ToolOutcome::error(format!(
+                "skill「{}」设置了 disable-model-invocation：只有用户本轮输入 /{} 时才能按它执行，现在不要主动使用。",
+                skill.name, skill.name
+            )));
+        }
+        if !skill.user_invocable && !skill.model_invocable {
+            return Err(ToolOutcome::error(format!(
+                "skill「{}」既不可由模型也不可由用户调用。",
+                skill.name
+            )));
+        }
+        let body = skill.read_body().map_err(ToolOutcome::error)?;
+        Ok(ToolOutcome::ok(
+            json!({
+                "name": skill.name,
+                "description": skill.description,
+                "body": body,
+                "resources": skill.resources(),
+                "path": skill.file.to_string_lossy(),
+            })
+            .to_string(),
+        ))
+    }
+
+    /// 把用户指定的 skill 装进 Bot 文件夹。需要本轮用户原话授权，且
+    /// request 逐字出现在原话里。
+    async fn skill_install(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
         self.allow(ctx)?;
+        let source = arg_str(args, "source")
+            .map(str::trim)
+            .filter(|source| !source.is_empty())
+            .ok_or_else(|| ToolOutcome::error("source is required"))?;
         let request = arg_str(args, "request")
             .ok_or_else(|| ToolOutcome::error("缺少 request：必须逐字引用本轮用户原话"))?;
+        nia_frontdesk::verify_quote(&ctx.user_words(), request).map_err(ToolOutcome::error)?;
+        let skill = arg_str(args, "skill").map(str::trim).filter(|skill| !skill.is_empty());
+        let rev = arg_str(args, "rev").map(str::trim).filter(|rev| !rev.is_empty());
+        let installed = crate::bot::skills::install(&self.files(), source, skill, rev)
+            .await
+            .map_err(ToolOutcome::error)?;
+        Ok(ToolOutcome::ok(
+            json!({
+                "installed": installed.name,
+                "description": installed.description,
+                "modelInvocable": installed.model_invocable,
+                "userInvocable": installed.user_invocable,
+                "paths": [
+                    format!(".agents/skills/{}", installed.name),
+                    format!(".claude/skills/{}", installed.name),
+                ],
+                "resources": installed.resources(),
+            })
+            .to_string(),
+        )
+        .with_receipt(format!("已安装 skill「{}」", installed.name)))
+    }
+
+    /// 把问题交给会话既有问题浮层（`MessagePart::Input` → 桌面端
+    /// `ds/composer_ask`）：经 `controls.request_input` 发出 `InputRequested`，
+    /// 这里原地等待用户点选或键入的回答；回答从既有的 `RespondInput`
+    /// 命令回到这个 future，再作为工具结果交还模型继续同一回合。工具没有
+    /// 答案参数，模型不能自问自答；没有回答（关闭/中断）时返回 closed。
+    async fn ask_question(
+        &self,
+        args: &Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutcome, ToolOutcome> {
+        if ctx.source == "heartbeat" {
+            return Err(ToolOutcome::error(
+                "心跳巡检不能向用户提问：只汇总进展与建议，需要决定的事项写进建议里。",
+            ));
+        }
+        if !ctx.authorized {
+            return Err(ToolOutcome::error(
+                "本轮没有用户原话授权，不能向用户提问。",
+            ));
+        }
+        let question = crate::bot::question::from_tool_args(args).map_err(ToolOutcome::error)?;
+        let Some(input) = ctx.input.clone() else {
+            return Err(ToolOutcome::error(
+                "当前会话没有连接问题浮层，无法向用户提问；请直接用文字说明需要用户决定的事。",
+            ));
+        };
+        let options = question.options.clone();
+        let answers = input.ask(vec![question]).await.unwrap_or_default();
+        let labels: Vec<String> = answers
+            .iter()
+            .flat_map(|answer| answer.labels.iter())
+            .map(|label| label.trim().to_string())
+            .filter(|label| !label.is_empty())
+            .collect();
+        if labels.is_empty() {
+            return Ok(ToolOutcome::ok(
+                json!({
+                    "status": "closed",
+                    "options": options,
+                    "note": "用户关闭了提问或没有回答。不要自己替用户决定；如果不需要这个决定就按最保守方案继续并在回复里说明，如果仍然需要就先停下等用户回复。"
+                })
+                .to_string(),
+            )
+            .with_receipt("用户未回答提问"));
+        }
+        let text = labels.join("、");
+        // 点选/键入的回答是本轮的明确用户输入：记入上下文，本轮后续工具的
+        // 原话校验与授权判断都能看到它。
+        input.record_answer(&text);
+        Ok(ToolOutcome::ok(
+            json!({
+                "status": "answered",
+                "selected": labels,
+                "userInput": text,
+                "options": options,
+                "note": "用户已通过浮层点选或键入回答，这就是用户本轮的明确输入。接下来只按所选选项声明的动作继续，不能外推或顺带做未声明的动作（例如选了「合并 PR」不等于授权发布）；用户键入了自定义内容时按那段文字本身理解。不要重复提问。"
+            })
+            .to_string(),
+        )
+        .with_receipt(format!("用户选择：{}", excerpt(&text, 30))))
+    }
+
+    fn ticket_create(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        self.allow(ctx)?;
+        let request = arg_str(args, "request");
         let title = arg_str(args, "title")
             .ok_or_else(|| ToolOutcome::error("title is required"))?;
+        // `request` is optional: the Bot may pass an excerpt or a paraphrase
+        // as a locator (even one that reaches into earlier turns), or omit it
+        // and state its understanding in title/brief/doneMeans. The ticket
+        // always carries this turn's attachment paths for the worker.
+        let user_words = ctx.user_words();
+        let request_text = request.unwrap_or(user_words.as_str());
+        let request_id = self
+            .deps
+            .bot
+            .store()
+            .request_for_message(&self.chat_id, &ctx.message_id)
+            .ok()
+            .flatten()
+            .map(|request| request.id);
         let params = service::CreateTicketParams {
             title: title.to_string(),
-            // The Bot may quote only the words that name the request; the
-            // ticket still carries the full turn including the local
-            // attachment paths, so the worker can open the files. `quote`
-            // stays the fragment for verbatim verification and idempotency.
-            request: crate::doc_host::carry_turn_attachments(request, &ctx.user_text),
-            quote: Some(request.to_string()),
+            // The ticket carries the full turn (user text plus answers picked
+            // in the question overlay) including local attachment paths, so the
+            // worker can open the files. `quote` stays the fragment for verbatim
+            // verification and idempotency.
+            request: crate::doc_host::carry_turn_attachments(request_text, &user_words),
+            quote: request.map(str::to_string),
+            request_id,
             branch_slug: arg_str(args, "branchSlug").unwrap_or_default().to_string(),
             brief: arg_str(args, "brief").unwrap_or_default().to_string(),
             done_means: arg_str(args, "doneMeans").unwrap_or_default().to_string(),
@@ -363,6 +599,22 @@ impl NativeToolbox {
             ToolOutcome::ok(ticket_json(&receipt.ticket, receipt.reused).to_string())
                 .with_receipt(receipt_for(&receipt.ticket, receipt.reused)),
         )
+    }
+
+    /// 心跳会话专用的结构化提交入口：心跳回合没有用户原话，不能走 `allow`，
+    /// 但只允许在 Bot 的独立心跳会话里调用。
+    fn heartbeat_submit(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        let store = self.deps.bot.store();
+        if ctx.source != "heartbeat" || store.heartbeat_session(&self.chat_id).ok().flatten().is_none() {
+            return Err(ToolOutcome::error(
+                "bot_heartbeat_submit 只能在 Bot 的独立心跳会话中调用",
+            ));
+        }
+        let result: nia_proto::bot::HeartbeatResult = serde_json::from_value(args.clone())
+            .map_err(|error| ToolOutcome::error(format!("invalid heartbeat result: {error}")))?;
+        let reply = crate::bot::heartbeat::submit(&self.deps, &self.bot.id, result, 0)
+            .map_err(|error| ToolOutcome::error(error.to_string()))?;
+        Ok(ToolOutcome::ok(reply.to_string()))
     }
 
     fn request_json(&self, ctx: &ToolContext) -> Result<Value, ToolOutcome> {
@@ -693,16 +945,24 @@ pub struct NativeFrontDesk {
     deps: BotDeps,
     bot: Bot,
     chat_id: String,
+    ask_user: Option<AskUserFn>,
 }
 
 impl NativeFrontDesk {
     pub fn new(deps: BotDeps, bot: Bot) -> Self {
         let chat_id = bot.home_chat_id.clone().unwrap_or_default();
-        Self { deps, bot, chat_id }
+        Self { deps, bot, chat_id, ask_user: None }
     }
 
     pub fn for_chat(deps: BotDeps, bot: Bot, chat_id: impl Into<String>) -> Self {
-        Self { deps, bot, chat_id: chat_id.into() }
+        Self { deps, bot, chat_id: chat_id.into(), ask_user: None }
+    }
+
+    /// 接入会话的提问通道（`RunControls::request_input`）：工具里的
+    /// `bot_ask_question` 经它发问题并等待用户回答。
+    pub fn with_ask_user(mut self, ask_user: AskUserFn) -> Self {
+        self.ask_user = Some(ask_user);
+        self
     }
 
     pub fn bot(&self) -> &Bot {
@@ -723,15 +983,10 @@ impl NativeFrontDesk {
     }
 
     fn turn_log(&self, files: &BotFiles) -> TurnLog {
-        if self
-            .deps
-            .bot
-            .store()
-            .channel_session(&self.chat_id)
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        let store = self.deps.bot.store();
+        let isolated = store.channel_session(&self.chat_id).ok().flatten().is_some()
+            || store.heartbeat_session(&self.chat_id).ok().flatten().is_some();
+        if isolated {
             TurnLog::for_chat(files, &self.chat_id)
         } else {
             TurnLog::new(files)
@@ -826,6 +1081,27 @@ impl NativeFrontDesk {
         input: NativeTurnInput,
         events: Option<UnboundedSender<AgentEvent>>,
     ) -> Result<NativeTurnOutcome, nia_frontdesk::model::ModelError> {
+        let trace = self.deps.doc_host.activity_turn_trace(&self.chat_id, &input.message_id);
+        let started = std::time::Instant::now();
+        let preview = crate::activity::truncate_chars(
+            &input.user_text.split_whitespace().collect::<Vec<_>>().join(" "),
+            120,
+        );
+        crate::activity::info("bot", "turn.received", format!("BOT 收到消息：{}", preview))
+            .trace(trace.clone())
+            .bot(self.bot.id.clone())
+            .chat(self.chat_id.clone())
+            .data(json!({
+                "source": input.source.clone(),
+                "messageId": input.message_id.clone(),
+                "turnId": input.turn_id.clone(),
+                "authorized": input.authorized,
+                "shared": input.shared,
+                "userText": crate::activity::truncate_chars(&input.user_text, 4000),
+                "note": input.note.clone(),
+                "images": input.images.len(),
+            }))
+            .emit();
         let files = self.files();
         let log = self.turn_log(&files);
         let mut full_history = log.history();
@@ -833,6 +1109,24 @@ impl NativeFrontDesk {
 
         let (tail, recalled_ids, memory_tokens) = self.tail_and_recall(&input);
         let system = crate::bot::prompt::native_system_prompt(&self.bot, &files);
+        // 用户本轮用 `/名称` 显式调用自己的 skill 时，把正文附在模型看到的
+        // 本轮消息后面；`ToolContext.user_text` 仍是原始用户原话，原话校验
+        // 不会被 skill 正文里的文字借用。
+        let skills = nia_bot::skills::discover(&files);
+        let invoked = nia_bot::skills::parse_invocation(&input.user_text, &skills);
+        let model_user_text = match &invoked {
+            Some(skill) => match skill.read_body() {
+                Ok(body) => format!(
+                    "{}\n\n<invoked_skill name=\"{}\">\n用户本轮显式调用了 /{}。不要复述这段说明，直接按下面这个 skill 的要求执行：\n\n{}\n</invoked_skill>",
+                    input.user_text, skill.name, skill.name, body
+                ),
+                Err(error) => format!(
+                    "{}\n\n<invoked_skill name=\"{}\">\n用户本轮显式调用了 /{}，但读取 skill 正文失败：{}\n</invoked_skill>",
+                    input.user_text, skill.name, skill.name, error
+                ),
+            },
+            None => input.user_text.clone(),
+        };
         let anchors = extract_anchors(&full_history);
         let prepare = |keep_units: usize| {
             let compaction = compact(&full_history, None, keep_units, None);
@@ -849,7 +1143,7 @@ impl NativeFrontDesk {
                 folded,
                 recent: compaction.kept,
                 tail: tail.clone(),
-                user_text: input.user_text.clone(),
+                user_text: model_user_text.clone(),
                 images: input.images.clone(),
                 tools: nia_frontdesk::tools::bot_tools(),
             };
@@ -866,6 +1160,7 @@ impl NativeFrontDesk {
             authorized: input.authorized,
             user_text: input.user_text.clone(),
             shared: input.shared,
+            input: self.ask_user.clone().map(InputBridge::new),
         };
         let limits = AgentLimits {
             max_rounds: input.max_rounds.unwrap_or_else(|| self.max_rounds()),
@@ -877,23 +1172,74 @@ impl NativeFrontDesk {
             temperature: None,
         };
         let agent = Agent::new(model.clone(), self.toolbox(), limits);
-        let (result, stats) = match agent
-            .run_prepared(request.system, request.messages, context.clone(), events.clone())
-            .await
+        let (result, stats) = match crate::activity::in_trace(
+            trace.clone(),
+            agent.run_prepared(request.system, request.messages, context.clone(), events.clone()),
+        )
+        .await
         {
             Ok(result) => (result, stats),
             Err(error) if error.is_context_overflow() => {
                 // 上下文超长：更激进折叠后只重试一次。
                 tracing::info!(target: "nia::bot::native", %error, "frontdesk context overflow; retrying with aggressive fold");
+                crate::activity::warn("bot", "model.context_retry", "上下文超限，精简历史后重试")
+                    .trace(&trace)
+                    .bot(&self.bot.id)
+                    .chat(&self.chat_id)
+                    .ok(false)
+                    .emit();
                 let (request, stats) = prepare(2);
                 let agent = Agent::new(model, self.toolbox(), limits);
-                let result = agent
-                    .run_prepared(request.system, request.messages, context, events)
-                    .await?;
+                let result = crate::activity::in_trace(
+                    trace.clone(),
+                    agent.run_prepared(request.system, request.messages, context, events),
+                ).await?;
                 (result, stats)
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                crate::activity::error(
+                    "bot",
+                    "turn.failed",
+                    format!("BOT 回复失败：{}", crate::activity::truncate_chars(&error.to_string(), 160)),
+                )
+                .trace(trace.clone())
+                .bot(self.bot.id.clone())
+                .chat(self.chat_id.clone())
+                .ok(false)
+                .error(error.to_string())
+                .duration(started.elapsed())
+                .data(json!({
+                    "source": input.source,
+                    "messageId": input.message_id,
+                    "turnId": input.turn_id,
+                }))
+                .emit();
+                return Err(error);
+            }
         };
+
+        let reply_preview = crate::activity::truncate_chars(
+            &result.reply.split_whitespace().collect::<Vec<_>>().join(" "),
+            120,
+        );
+        crate::activity::info("bot", "turn.replied", format!("BOT 回复：{}", reply_preview))
+            .trace(trace.clone())
+            .bot(self.bot.id.clone())
+            .chat(self.chat_id.clone())
+            .ok(true)
+            .duration(started.elapsed())
+            .data(json!({
+                "reply": crate::activity::truncate_chars(&result.reply, 4000),
+                "rounds": result.rounds,
+                "toolCalls": result.tool_calls.iter().map(|c| json!({"tool": c.name, "isError": c.is_error})).collect::<Vec<_>>(),
+                "corrected": result.corrected,
+                "usage": result.usage,
+                "recalledMemories": recalled_ids.len(),
+                "source": input.source.clone(),
+                "messageId": input.message_id.clone(),
+                "turnId": input.turn_id.clone(),
+            }))
+            .emit();
 
         let stored = StoredTurn {
             turn_id: input.turn_id.clone(),
@@ -914,6 +1260,7 @@ impl NativeFrontDesk {
             corrected: result.corrected,
             usage: result.usage,
             tool_calls: result.tool_calls,
+            fallback_reply: result.fallback_reply,
             context: stats,
             recalled_ids,
             memory_tokens,
@@ -1008,20 +1355,21 @@ pub fn deliver_channel_reply(deps: &BotDeps, message_id: &str, reply: &str) {
         kind: "bot-reply".into(),
         idempotency_key: format!("bot-reply:{message_id}"),
     };
-    match store.enqueue_outbox(&outbound) {
-        Ok(_) => tracing::debug!(
-            target: "first_word",
-            message = %message_id,
-            kind = "bot-reply",
-            "bot.channel_reply_queued"
-        ),
-        Err(error) => tracing::warn!(
-            target: "nia::bot",
-            message = %message_id,
-            %error,
-            "frontdesk: cannot queue channel reply"
-        ),
-    }
+    let trace = route.reply_message_id.as_deref().map_or_else(
+        || crate::activity::current_trace()
+            .unwrap_or_else(|| crate::activity::channel_trace(&route.binding_id, message_id)),
+        |external_id| crate::activity::channel_trace(&route.binding_id, external_id),
+    );
+    let event = match store.enqueue_traced_outbox(&outbound, Some(&trace), None) {
+        Ok(inserted) => crate::activity::info("bot", "outbox.queued", "BOT 渠道回复已进入投递队列")
+            .ok(true)
+            .data(json!({"messageId": message_id, "inserted": inserted})),
+        Err(error) => crate::activity::error("bot", "channel.reply_failed", "BOT 渠道回复未能入队")
+            .ok(false)
+            .error(error.to_string())
+            .data(json!({"messageId": message_id})),
+    };
+    event.trace(trace).bot(binding.bot_id).emit();
 }
 
 const CREDENTIAL_FILE: &str = "frontdesk-credentials.json";
@@ -1115,6 +1463,18 @@ pub fn resolve_credential(
 /// 外面再包一层在线目录对齐全：请求前校验、模型失效时自动切换重试并回写。
 pub fn model_for_bot(bot: &Bot, host: &BotHost) -> Result<Arc<dyn ChatModel>, String> {
     model_for_bot_with_callback(bot, host, None)
+}
+
+pub(super) fn pinned_model_for_bot(bot: &Bot, host: &BotHost) -> Option<Arc<dyn ChatModel>> {
+    let FrontDeskRuntime::Native { provider, model, base_url, credential, .. } =
+        bot.policy.runtime.frontdesk.as_ref()? else { return None; };
+    let model = model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    let url = base_url.as_deref().map(str::trim).filter(|url| !url.is_empty());
+    let key = resolve_credential(host, credential.as_deref(), *provider);
+    build_provider_model(*provider, model, url, key).ok()
 }
 
 pub fn model_for_bot_with_callback(
@@ -1546,11 +1906,17 @@ impl NativeHarness {
     fn turn_input(&self, prompt: &str) -> NativeTurnInput {
         use crate::bot::frontdesk::{MessageOrigin, message_origin};
         match message_origin(&self.chat_id, &self.message_id, prompt) {
-            MessageOrigin::Notice => NativeTurnInput::notice(
-                self.message_id.clone(),
-                self.message_id.clone(),
-                prompt.to_string(),
-            ),
+            MessageOrigin::Notice => {
+                let mut input = NativeTurnInput::notice(
+                    self.message_id.clone(), self.message_id.clone(), prompt.to_string(),
+                );
+                if self.message_id.starts_with("bot-heartbeat-")
+                    && self.deps.bot.store().heartbeat_session(&self.chat_id).ok().flatten().is_some()
+                {
+                    input.source = "heartbeat".into();
+                }
+                input
+            }
             MessageOrigin::User { source, words, note } => {
                 let shared = if source.starts_with("feishu-") {
                     self.deps
@@ -1624,11 +1990,13 @@ impl Harness for NativeHarness {
         let started = Instant::now();
         let chat_id = self.chat_id.clone();
         let turn_id = self.message_id.clone();
+        let ask_user: AskUserFn = Arc::from(controls.request_input);
         let frontdesk = NativeFrontDesk::for_chat(
             self.deps.clone(),
             self.bot.clone(),
             self.chat_id.clone(),
-        );
+        )
+        .with_ask_user(ask_user);
         let mut input = self.turn_input(&request.prompt);
         input.images = load_attachment_images(&request.attachments).await;
         let input_source = input.source.clone();
@@ -1641,6 +2009,7 @@ impl Harness for NativeHarness {
         let bot_id = self.bot.id.clone();
         let tools: Vec<String> = nia_frontdesk::tools::bot_tools()
             .into_iter()
+            .filter(|tool| input.source == "heartbeat" || tool.name != BOT_HEARTBEAT_SUBMIT)
             .map(|tool| tool.name)
             .collect();
         let cwd = request.cwd.clone();
@@ -1655,7 +2024,13 @@ impl Harness for NativeHarness {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<ProtoAgentEvent>();
         let (agent_tx, mut agent_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
         let interrupt = controls.interrupt.clone();
-        tokio::spawn(async move {
+        // 工具失败的可见提示只写进 Bot 自己的主会话（渠道会话、心跳会话
+        // 也走这个 harness，但那里的人看不到主会话的提示标记）。
+        let notice_chat = self.chat_id.clone();
+        let notice_doc = self.deps.doc_host.clone();
+        let notice_home = self.bot.home_chat_id.as_deref() == Some(self.chat_id.as_str());
+        let trace = self.deps.doc_host.activity_turn_trace(&chat_id, &turn_id);
+        tokio::spawn(crate::activity::in_trace(trace, async move {
             let _ = tx.send(ProtoAgentEvent::SessionStarted {
                 harness: harness_id,
                 model: model_name,
@@ -1672,6 +2047,9 @@ impl Harness for NativeHarness {
                 let mut first_token_ms: Option<u64> = None;
                 let mut first_text_ms: Option<u64> = None;
                 let mut first_receipt_ms: Option<u64> = None;
+                let mut inputs: std::collections::HashMap<String, serde_json::Value> =
+                    std::collections::HashMap::new();
+                let mut attempts: Vec<ToolAttempt> = Vec::new();
                 while let Some(event) = agent_rx.recv().await {
                     let ms = started.elapsed().as_millis() as u64;
                     match event {
@@ -1712,19 +2090,21 @@ impl Harness for NativeHarness {
                                 "bot.tool_round"
                             );
                             let _ = forward_tx.send(ProtoAgentEvent::ToolCall {
-                                id,
+                                id: id.clone(),
                                 call: nia_proto::ToolCall::Mcp {
                                     server: "bot".into(),
                                     tool: name,
-                                    input: Some(input),
+                                    input: Some(input.clone()),
                                 },
                             });
+                            inputs.insert(id, input);
                         }
                         AgentEvent::ToolFinished {
                             id,
                             name,
                             receipt,
                             is_error,
+                            error,
                         } => {
                             if name == BOT_TICKET_CREATE
                                 && let Some(text) = receipt.as_deref()
@@ -1743,10 +2123,18 @@ impl Harness for NativeHarness {
                                     "bot.ticket_receipt"
                                 );
                             }
+                            let input = inputs.remove(&id).unwrap_or(serde_json::Value::Null);
+                            attempts.push(ToolAttempt {
+                                name: name.clone(),
+                                input,
+                                error: if is_error { error.clone() } else { None },
+                            });
                             let _ = forward_tx.send(ProtoAgentEvent::ToolResult {
                                 id,
                                 is_error,
-                                output: receipt,
+                                // 失败时也把错误原文交给文档（工具 part 的
+                                // isError + output），不再只剩一个空标记。
+                                output: receipt.or(error),
                                 diff: None,
                                 preview_paths: Vec::new(),
                                 image_payloads: Vec::new(),
@@ -1770,7 +2158,7 @@ impl Harness for NativeHarness {
                         }
                     }
                 }
-                (first_token_ms, first_text_ms, first_receipt_ms)
+                (first_token_ms, first_text_ms, first_receipt_ms, attempts)
             });
             let outcome = tokio::select! {
                 biased;
@@ -1780,9 +2168,27 @@ impl Harness for NativeHarness {
                 _ = tx.closed() => None,
                 result = frontdesk.run_turn(model, input, Some(agent_tx)) => Some(result),
             };
-            let (first_token_ms, first_text_ms, first_receipt_ms) =
-                forward.await.unwrap_or((None, None, None));
+            let (first_token_ms, first_text_ms, first_receipt_ms, attempts) =
+                forward.await.unwrap_or((None, None, None, Vec::new()));
             let total_ms = started.elapsed().as_millis() as u64;
+            // 主会话里给用户一条看得见的工具失败提示（哪个动作、原因、
+            // 下一步），不等模型自己解释。只作为文档里的一条状态消息，
+            // 不进模型历史，也不冒充用户消息。被中断的轮次不补。
+            if outcome.is_some() && notice_home {
+                for (ix, notice) in notices_for(&attempts).into_iter().enumerate() {
+                    let notice_id = format!("bot-tool-failure-{turn_id}-{ix}");
+                    if let Err(error) =
+                        notice_doc.append_bot_notice(&notice_chat, &notice_id, &notice).await
+                    {
+                        tracing::warn!(
+                            target: "nia::bot::native",
+                            chat = %notice_chat,
+                            %error,
+                            "frontdesk: cannot append tool failure notice"
+                        );
+                    }
+                }
+            }
             match outcome {
                 None => {
                     tracing::debug!(
@@ -1858,7 +2264,7 @@ impl Harness for NativeHarness {
                         "bot.turn_metrics"
                     );
                     let _ = tx.send(ProtoAgentEvent::Done {
-                        status: DoneStatus::Completed,
+                        status: if outcome.fallback_reply { DoneStatus::Errored } else { DoneStatus::Completed },
                         result: None,
                         error: None,
                         session_id: None,
@@ -1866,6 +2272,9 @@ impl Harness for NativeHarness {
                 }
                 Some(Err(error)) => {
                     let message = error.to_string();
+                    if matches!(error, nia_frontdesk::ModelError::NoReply | nia_frontdesk::ModelError::ResponseTimeout) {
+                        deliver_channel_reply(&auto_deps, &turn_id, &message);
+                    }
                     tracing::warn!(
                         target: "first_word",
                         chat = %chat_id,
@@ -1884,7 +2293,7 @@ impl Harness for NativeHarness {
                     });
                 }
             }
-        });
+        }));
         let stream = futures::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|event| (Ok(event), rx))
         });

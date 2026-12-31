@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -18,11 +18,13 @@ use nia_engine::bot::native::{
 };
 use nia_engine::{EngineCore, EngineProfile, HarnessId, default_registry};
 use nia_frontdesk::agent::AgentEvent;
+use nia_frontdesk::executor::AskUserFn;
 use nia_frontdesk::model::{
     ChatModel, Message, ModelError, ModelRequest, ModelStream, StreamEvent,
 };
 use nia_frontdesk::tools::{
-    BOT_HISTORY_SEARCH, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH, BOT_TICKET_ANSWER,
+    BOT_ASK_QUESTION, BOT_HISTORY_SEARCH, BOT_MEMORY_REMEMBER, BOT_MEMORY_SEARCH, BOT_REQUEST_GET,
+    BOT_REQUEST_PLAN, BOT_SKILL_INSTALL, BOT_SKILL_LIST, BOT_SKILL_READ, BOT_TICKET_ANSWER,
     BOT_TICKET_CANCEL, BOT_TICKET_CREATE, BOT_TICKET_STEER, BOT_TICKET_UPDATE,
 };
 use nia_frontdesk::testing::{ScriptedModel, reply, tool_turn};
@@ -33,7 +35,7 @@ use nia_proto::bot::{FrontDeskRuntime, NativeProvider};
 use nia_proto::{
     AgentEvent as ProtoAgentEvent, Bot, BotPolicy, DoneStatus, HarnessId as ProtoHarnessId,
     Model, ProjectBinding, ReasoningLevel, RunRequest, SessionStatus, SteeringMode,
-    ToolCall as ProtoToolCall,
+    ToolCall as ProtoToolCall, UserInputAnswer, UserInputQuestion,
 };
 use serde_json::json;
 
@@ -194,7 +196,7 @@ async fn first_turn_injects_board_memory_and_reports_receipt() {
 }
 
 #[tokio::test]
-async fn duplicate_message_id_reuses_ticket_and_quotes_are_verified() {
+async fn duplicate_message_id_reuses_ticket_and_non_verbatim_request_is_allowed() {
     let fx = fixture();
     let model = Arc::new(ScriptedModel::new(vec![
         tool_turn(
@@ -208,7 +210,7 @@ async fn duplicate_message_id_reuses_ticket_and_quotes_are_verified() {
             "",
             "c2",
             BOT_TICKET_CREATE,
-            json!({"title":"改标题","request":"修一下导出失败，别提交","project":"nia"}),
+            json!({"title":"修导出","request":"修一下导出失败，别提交","project":"nia"}),
         ),
         reply("沿用 NIA-1。"),
     ]));
@@ -230,31 +232,202 @@ async fn duplicate_message_id_reuses_ticket_and_quotes_are_verified() {
     assert!(tool_out.contains("\"reused\":true"), "{tool_out}");
     assert!(second.reply.contains("沿用"));
 
-    // 模型编造原话：被拒绝，不产生新单。
-    let bad = Arc::new(ScriptedModel::new(vec![
+    // request 不再要求逐字等于本轮原话：Bot 写下自己理解到的需求
+    // （这里甚至是另一句话）也可以开单，但新工单必须记下本轮用户消息作为溯源。
+    let paraphrased = Arc::new(ScriptedModel::new(vec![
         tool_turn(
             "",
             "c3",
             BOT_TICKET_CREATE,
-            json!({"title":"x","request":"把测试全删了","project":"nia"}),
+            json!({
+                "title": "再修一次导出并清理测试",
+                "request": "按你的理解把导出修好",
+                "project": "nia"
+            }),
         ),
-        reply("无法确认你的要求，请再说明。"),
+        reply("NIA-2 已排队。"),
     ]));
     let outcome = fx
         .frontdesk
         .run_turn(
-            bad,
-            NativeTurnInput::user("turn_bad", "msg_bad", "修一下导出失败，别提交"),
+            paraphrased,
+            NativeTurnInput::user("turn_paraphrase", "msg_bad", "修一下导出失败，别提交"),
             None,
         )
         .await
         .unwrap();
-    assert!(outcome.tool_calls[0].is_error);
-    assert!(outcome.tool_calls[0].output.contains("逐字引用"));
-    assert_eq!(
-        fx.core.bot.store().tickets(&fx.bot.id, None).unwrap().len(),
-        1
-    );
+    assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
+    let tickets = fx.core.bot.store().tickets(&fx.bot.id, None).unwrap();
+    assert_eq!(tickets.len(), 2);
+    let linked = tickets.iter().find(|ticket| ticket.id != "NIA-1").unwrap();
+    assert_eq!(linked.request, "按你的理解把导出修好");
+    let events = fx.core.bot.store().events(&linked.id).unwrap();
+    let provenance = events.iter().find(|event| event.kind == "request").expect("provenance event");
+    assert_eq!(provenance.data["messageId"], "msg_bad");
+    assert_eq!(provenance.data["userWords"], "修一下导出失败，别提交");
+    assert_eq!(provenance.data["verbatim"], false);
+}
+
+#[tokio::test]
+async fn anaphoric_short_turn_creates_ticket_and_traces_to_request_id() {
+    let fx = fixture();
+    let words = "单独开一个工单重新好好设计实现下吧";
+    let incoming = nia_bot::intake::Incoming {
+        bot_id: fx.bot.id.clone(),
+        chat_id: "home".into(),
+        message_id: "msg_short".into(),
+        origin: nia_bot::intake::Origin::Desktop {
+            device_id: fx.core.workspace.device_id().to_owned(),
+        },
+        text_fingerprint: nia_bot::intake::words_fingerprint(words),
+        text: words.into(),
+        attachments: vec![],
+        projects: fx.bot.projects.clone(),
+        worker: None,
+    };
+    let request = fx.core.bot.store().accept_request(&incoming).unwrap();
+    fx.core.bot.store().finish_request_handoff(&request.id, None).unwrap();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c1",
+            BOT_TICKET_CREATE,
+            json!({
+                "title": "结论短格式与可点选项",
+                "brief": "用户希望 Bot 有结论时尽量给 2~3 个可点选项（例如合并代码），重新设计并实现选择卡片：可持久化、跨设备、点击即作为一次明确的用户输入生效。",
+                "doneMeans": "主会话能渲染可点选项并回流为一次用户输入；跨设备可见且重启后可点",
+                "request": "现在 Nia Bot 当有结论之后总是会给我一大段结论……\n\n单独开一个工单重新好好设计实现下吧",
+                "project": "nia",
+            }),
+        ),
+        reply("NIA-1 已排队。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_short", "msg_short", words),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
+    let tickets = fx.core.bot.store().tickets(&fx.bot.id, None).unwrap();
+    assert_eq!(tickets.len(), 1);
+    assert!(tickets[0].request.contains("单独开一个工单重新好好设计实现下吧"));
+    let events = fx.core.bot.store().events(&tickets[0].id).unwrap();
+    let provenance = events.iter().find(|event| event.kind == "request").expect("provenance event");
+    assert_eq!(provenance.data["messageId"], "msg_short");
+    assert_eq!(provenance.data["requestId"], request.id.as_str());
+    assert_eq!(provenance.data["userWords"], words);
+    assert_eq!(provenance.data["verbatim"], false);
+}
+
+#[tokio::test]
+async fn request_plan_accepts_project_alias_and_paraphrased_locator() {
+    let fx = fixture();
+    let words = "单独开一个工单重新好好设计实现下吧";
+    let incoming = nia_bot::intake::Incoming {
+        bot_id: fx.bot.id.clone(),
+        chat_id: "home".into(),
+        message_id: "msg_plan".into(),
+        origin: nia_bot::intake::Origin::Desktop {
+            device_id: fx.core.workspace.device_id().to_owned(),
+        },
+        text_fingerprint: nia_bot::intake::words_fingerprint(words),
+        text: words.into(),
+        attachments: vec![],
+        projects: fx.bot.projects.clone(),
+        worker: None,
+    };
+    let request = fx.core.bot.store().accept_request(&incoming).unwrap();
+    fx.core.bot.store().finish_request_handoff(&request.id, None).unwrap();
+    let handle = fx.core.doc_host.open("home").unwrap();
+    handle
+        .doc()
+        .push_message(&SessionMessageEntry {
+            id: "msg_plan".into(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text { id: "text".into(), text: words.into() }],
+            created_at: chrono::Utc::now().timestamp_millis(),
+            device_id: fx.core.workspace.device_id().to_owned(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "g1", BOT_REQUEST_GET, json!({})),
+        tool_turn(
+            "",
+            "p1",
+            BOT_REQUEST_PLAN,
+            json!({
+                "requestId": request.id,
+                "items": [{
+                    "goal": "结论短格式与可点选项",
+                    "scope": "bot 提示词与主会话选择卡片",
+                    "project": "nia",
+                    "acceptance": "选项可点且点击即授权",
+                    "sourceRef": "上一轮说的结论短格式与 AskQuestion 式选项"
+                }]
+            }),
+        ),
+        tool_turn("", "g2", BOT_REQUEST_GET, json!({})),
+        reply("已登记规划。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_plan", "msg_plan", words),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.tool_calls.len(), 3);
+    for call in &outcome.tool_calls {
+        assert!(!call.is_error, "{}: {}", call.name, call.output);
+    }
+    assert!(outcome.tool_calls[0].output.contains("\"items\":[]"), "{}", outcome.tool_calls[0].output);
+    let after: serde_json::Value = serde_json::from_str(&outcome.tool_calls[2].output).unwrap();
+    assert_eq!(after["planRev"], 1);
+    assert_eq!(after["items"][0]["proposal"]["project"], "space_nia");
+    assert!(after["items"][0]["itemId"].is_string(), "{after}");
+}
+
+#[tokio::test]
+async fn ticket_create_without_request_uses_current_turn_words() {
+    let fx = fixture();
+    let words = "单独开一个工单重新好好设计实现下吧";
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c1",
+            BOT_TICKET_CREATE,
+            json!({
+                "title": "结论短格式与可点选项",
+                "brief": "设计并实现结论短格式 + 可点选项卡片",
+                "doneMeans": "选项可点且点击即授权",
+                "project": "nia",
+            }),
+        ),
+        reply("NIA-1 已排队。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_short", "msg_short", words),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{}", outcome.tool_calls[0].output);
+    let tickets = fx.core.bot.store().tickets(&fx.bot.id, None).unwrap();
+    assert_eq!(tickets.len(), 1);
+    assert_eq!(tickets[0].request, words);
+    assert_eq!(tickets[0].brief, "设计并实现结论短格式 + 可点选项卡片");
 }
 
 #[tokio::test]
@@ -302,7 +475,7 @@ async fn one_message_opens_each_quoted_request_separately() {
             "",
             "c3",
             BOT_TICKET_CREATE,
-            json!({"title":"换个标题重试","request":"1、修一下导出失败，别提交","project":"nia"}),
+            json!({"title":"修导出","request":"1、修一下导出失败，别提交","project":"nia"}),
         ),
         reply("沿用第一张 Issue。"),
     ]));
@@ -454,6 +627,155 @@ async fn notice_turn_moves_a_waiting_issue_to_done_with_result() {
     assert_eq!(closed.result.as_ref().unwrap().summary, "核对结果后完成");
     assert!(closed.closed_at.is_some());
 
+}
+
+#[tokio::test]
+async fn verified_ticket_closes_by_manual_confirmation_with_full_user_words() {
+    let fx = fixture();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c_open",
+            BOT_TICKET_CREATE,
+            json!({
+                "title": "交付核验 PR",
+                "request": "交付核验 PR",
+                "doneMeans": "PR 已通过 CI",
+                "project": "nia",
+                "completionPolicy": "verified-pull-request",
+            }),
+        ),
+        reply("NIA-1 已排队。"),
+    ]));
+    fx.frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_open", "msg_open", "交付核验 PR"),
+            None,
+        )
+        .await
+        .unwrap();
+    let store = fx.core.bot.store();
+    let ticket = store.ticket("NIA-1").unwrap().unwrap();
+    assert_eq!(
+        ticket.completion_policy,
+        nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest
+    );
+    let duration = std::time::Duration::from_secs(90);
+    let mut bot = fx.bot.clone();
+    bot.paused = false;
+    store.upsert_bot(&bot).unwrap();
+    let lease = store.claim_ticket(&ticket.id, "fixture", "engine", duration).unwrap().unwrap();
+    assert!(store.bind_dispatch_worker(&lease, "settled-worker", Some(&nia_proto::bot::WorktreeRef {
+        path: "/worktrees/settled-worker".into(),
+        branch: "nia/settled".into(),
+    }), duration).unwrap());
+    store.end_dispatch(&lease.attempt_key, nia_bot::DISPATCH_FINISHED).unwrap();
+    store.upsert_bot(&fx.bot).unwrap();
+    let running = store.ticket("NIA-1").unwrap().unwrap();
+    let reported = store
+        .record_resident_worker_result(
+            &running,
+            &nia_proto::bot::TicketResult {
+                summary: "worker 交付了 PR".into(),
+                pull_request: Some("https://github.com/acme/nia/pull/12".into()),
+                ci_passed: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(store.record_verified_wait(&reported, "引擎未记录可核验 PR，等人确认", true).unwrap());
+
+    // 无用户原话的回报轮次不能人工收口核验型工单。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "u_notice",
+            BOT_TICKET_UPDATE,
+            json!({"ticketId": "NIA-1", "status": "done", "request": "标为 done"}),
+        ),
+        reply("不能。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::notice("tn_1", "notice-1", "回报"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(
+        outcome.tool_calls[0].output.contains("人工完成"),
+        "{}",
+        outcome.tool_calls[0].output
+    );
+    assert_eq!(
+        store.ticket("NIA-1").unwrap().unwrap().status,
+        nia_proto::bot::TicketStatus::Waiting
+    );
+
+    // 截取片段也不算用户明确指示，必须是本轮完整原话。
+    let words = "请把这张工单标为 done";
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "u_frag",
+            BOT_TICKET_UPDATE,
+            json!({"ticketId": "NIA-1", "status": "done", "request": "标为 done"}),
+        ),
+        reply("需要完整原话。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_frag", "msg_frag", words), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(
+        outcome.tool_calls[0].output.contains("完整原话"),
+        "{}",
+        outcome.tool_calls[0].output
+    );
+
+    // 用户本轮完整原话授权后，工单置为 done 并合并现有 PR 证据，但标记为人工确认。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "u_done",
+            BOT_TICKET_UPDATE,
+            json!({
+                "ticketId": "NIA-1",
+                "status": "done",
+                "request": words,
+                "result": {
+                    "summary": "用户确认人工完成",
+                    "changedFiles": ["crates/bot/src/completion.rs"]
+                }
+            }),
+        ),
+        reply("NIA-1 已人工确认完成。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_done", "msg_done", words), None)
+        .await
+        .unwrap();
+    assert!(
+        !outcome.tool_calls[0].is_error,
+        "{}",
+        outcome.tool_calls[0].output
+    );
+    let closed = store.ticket("NIA-1").unwrap().unwrap();
+    assert_eq!(closed.status, nia_proto::bot::TicketStatus::Done);
+    let result = closed.result.as_ref().unwrap();
+    assert!(result.manual_confirmation);
+    assert_eq!(result.user_instruction.as_deref(), Some(words));
+    assert!(!result.ci_passed);
+    assert!(!result.merged);
+    assert_eq!(
+        result.pull_request.as_deref(),
+        Some("https://github.com/acme/nia/pull/12")
+    );
+    assert_eq!(result.changed_files, vec!["crates/bot/src/completion.rs".to_string()]);
+    assert_eq!(result.summary, "用户确认人工完成");
 }
 
 #[tokio::test]
@@ -1638,6 +1960,101 @@ async fn native_session_interrupt_aborts_turn_and_next_message_works() {
     core.shutdown().await;
 }
 
+/// 主会话工具调用被校验拒绝（逐字引用不匹配）：会话流里出现一条可见的
+/// 工具失败提示（哪个动作、真实原因、下一步），而不是只剩 Bot 的含糊一句。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_session_surfaces_tool_failure_notice_in_main_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    core.sessions.set_no_ipc_port();
+    let chat = "chat_native_tool_failure";
+    create_chat(&core, chat).await;
+    let bot = make_native_bot(&core, chat, "scripted", None, None, NativeProvider::Anthropic);
+    let calls = Arc::new(AtomicUsize::new(0));
+    install_test_factory(&core, calls.clone(), |_| {
+        Arc::new(ScriptedModel::new(vec![
+            tool_turn(
+                "我来补充要求。",
+                "steer_rejected",
+                BOT_TICKET_STEER,
+                json!({
+                    "ticketId": "NIA-9",
+                    "text": "先改一下",
+                    "request": "把主会话工具调用失败做成工单",
+                }),
+            ),
+            reply("抱歉，刚才那一下我没接住。"),
+        ]))
+    });
+
+    core.doc_host
+        .queue_message(chat, "开", Vec::new())
+        .expect("queue message");
+    wait_for(
+        || {
+            entries(&core, chat)
+                .iter()
+                .any(|entry| entry.id.starts_with("bot-tool-failure-"))
+        },
+        "tool failure notice appended to the chat doc",
+    )
+    .await;
+    wait_for(|| idle(&core, chat), "session to settle Idle").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 校验拒绝：没有建出工单，Bot 的口头回复照旧。
+    let tickets = core.bot.store().tickets("bot_native_session", None).unwrap();
+    assert!(tickets.is_empty(), "rejected call must not create a ticket: {tickets:?}");
+    let rows = entries(&core, chat);
+    assert!(
+        assistant_text(&rows).contains("抱歉，刚才那一下我没接住"),
+        "{}",
+        assistant_text(&rows)
+    );
+
+    // 会话流里多了一条独立的可见提示：动作 + 原因原文 + 下一步。
+    let notices: Vec<&SessionMessageEntry> = rows
+        .iter()
+        .filter(|entry| entry.id.starts_with("bot-tool-failure-"))
+        .collect();
+    assert_eq!(notices.len(), 1, "{rows:?}");
+    let notice = notices[0];
+    assert_eq!(
+        notice.role,
+        MessageRole::Assistant,
+        "the notice is its own assistant marker, never a user bubble"
+    );
+    let text = assistant_text(std::slice::from_ref(notice));
+    assert!(
+        text.starts_with("[工具调用失败] 给 NIA-9 的 worker 追加要求"),
+        "{text}"
+    );
+    assert!(text.contains("原因：request 必须逐字引用本轮用户原话"), "{text}");
+    assert!(text.contains("下一步："), "{text}");
+    assert!(!text.contains("bot_ticket_steer"), "internal tool names stay off the transcript: {text}");
+    assert_eq!(
+        user_texts(&rows),
+        vec!["开".to_owned()],
+        "the notice never impersonates the person"
+    );
+
+    // 文档里的工具 part 标成失败，模型侧历史照常收着错误原文、但不含提示。
+    assert!(
+        rows.iter().any(|entry| entry.parts.iter().any(|part| matches!(
+            part,
+            MessagePart::Tool { is_error: true, .. }
+        ))),
+        "tool part marked failed: {rows:?}"
+    );
+    let log = TurnLog::new(&nia_bot::BotFiles::new(core.bot.folder(&bot.folder)));
+    let history = format!("{:?}", log.history());
+    assert!(
+        !history.contains("[工具调用失败]"),
+        "the visible notice is not fed back into the model history"
+    );
+    core.shutdown().await;
+}
+
 /// 崩溃恢复：引擎在原生轮次中途退出，重启后自动接回同一轮并完成派单，不重复开单。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_turn_revives_after_restart_without_duplicate_ticket() {
@@ -2183,6 +2600,512 @@ async fn real_frontdesk_dispatches_real_worker_to_done() {
         notice_text.contains(&ticket_id),
         "home chat mentions the finished ticket {ticket_id}: {notice_text}"
     );
+
+    core.shutdown().await;
+}
+
+fn write_own_skill(fx: &Fixture, name: &str, frontmatter_extra: &str, body: &str) -> std::path::PathBuf {
+    let dir = fx.frontdesk.files().skills_dir().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: 说人话\n{frontmatter_extra}---\n\n{body}\n"),
+    )
+    .unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn own_skills_are_listed_read_and_slash_invocation_injects_the_body() {
+    let fx = fixture();
+    write_own_skill(&fx, "bro", "disable-model-invocation: true\n", "Restate your last message simply.");
+
+    // 1) 模型主动读 disable-model-invocation 的 skill：没有 /bro 调用时被拒绝。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "c1", BOT_SKILL_READ, json!({"name": "bro"})),
+        reply("不能说人话，换个说法。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model.clone(), NativeTurnInput::user("turn_s1", "msg_s1", "刚才那句太绕了"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("disable-model-invocation"));
+    let first = &model.requests()[0];
+    assert!(first.system.contains("<bot_skills>"), "{}", first.system);
+    assert!(first.system.contains("- bro："), "{}", first.system);
+    assert!(!first.system.contains("Restate your last message"), "body stays out of the prompt");
+
+    // 2) 允许模型主动使用的内置 bot-guide 可直接读。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "c2", BOT_SKILL_READ, json!({"name": "bot-guide"})),
+        reply("看过了。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_s2", "msg_s2", "怎么开单"), None)
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("bot_ticket_create"));
+
+    // 3) 用户显式 /bro 调用：正文附在本轮消息后面，模型读它也不再被拦。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "c3", BOT_SKILL_READ, json!({"name": "bro"})),
+        reply("我简单说：刚才那步失败了，重试一次就好。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model.clone(), NativeTurnInput::user("turn_s3", "msg_s3", "/bro 换个说法"), None)
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("Restate your last message simply."));
+    let user_text = model.requests()[0].messages.last().unwrap().text();
+    assert!(user_text.contains("<invoked_skill name=\"bro\">"), "{user_text}");
+    assert!(user_text.contains("Restate your last message simply."), "{user_text}");
+    assert!(user_text.contains("/bro 换个说法"), "{user_text}");
+}
+
+#[tokio::test]
+async fn skill_install_needs_a_verbatim_user_request_and_lands_in_both_roots() {
+    let fx = fixture();
+    let source_dir = fx.frontdesk.files().root().join("incoming/bro");
+    std::fs::create_dir_all(&source_dir).unwrap();
+    std::fs::write(
+        source_dir.join("SKILL.md"),
+        "---\nname: bro\ndescription: 说人话\ndisable-model-invocation: true\n---\n\nRestate simply.\n",
+    )
+    .unwrap();
+
+    // 没有用户原话授权的轮次（notice）不能安装，但可以列目录。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn("", "c1", BOT_SKILL_LIST, json!({})),
+        reply("列一下。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::notice("turn_i1", "msg_i1", "worker 回报"), None)
+        .await
+        .unwrap();
+    assert!(!outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(outcome.tool_calls[0].output.contains("bot-guide"), "{}", outcome.tool_calls[0].output);
+
+    let source = source_dir.to_string_lossy().into_owned();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c2",
+            BOT_SKILL_INSTALL,
+            json!({"source": source, "request": "给我装一个 skill"}),
+        ),
+        reply("装不了。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::notice("turn_i2", "msg_i2", "worker 回报"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(!fx.frontdesk.files().skills_dir().join("bro").exists());
+
+    // 有原话但 quote 不是用户说过的也不行。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c3",
+            BOT_SKILL_INSTALL,
+            json!({"source": source, "request": "给我装一个 skill"}),
+        ),
+        reply("引用不对。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_i3", "msg_i3", "今天天气怎么样"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error, "{:?}", outcome.tool_calls[0]);
+    assert!(!fx.frontdesk.files().skills_dir().join("bro").exists());
+
+    // 原话逐字相符时安装成功，两处目录都出现，回执带名称。
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "c4",
+            BOT_SKILL_INSTALL,
+            json!({"source": source, "request": "给自己装一下 bro skill"}),
+        ),
+        reply("已装好 bro。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(
+            model,
+            NativeTurnInput::user("turn_i4", "msg_i4", "给自己装一下 bro skill"),
+            None,
+        )
+        .await
+        .unwrap();
+    let call = &outcome.tool_calls[0];
+    assert!(!call.is_error, "{call:?}");
+    assert!(call.receipt.as_deref().unwrap_or("").contains("已安装 skill「bro」"), "{call:?}");
+    assert!(call.output.contains("\"installed\":\"bro\""), "{}", call.output);
+    let files = fx.frontdesk.files();
+    assert!(files.skills_dir().join("bro/SKILL.md").is_file());
+    assert!(files.claude_skills_dir().join("bro/SKILL.md").is_file());
+
+    // 下一轮系统提示的索引和 /bro 调用都认得它。
+    let model = Arc::new(ScriptedModel::new(vec![reply("好。")]));
+    fx.frontdesk
+        .run_turn(model.clone(), NativeTurnInput::user("turn_i5", "msg_i5", "/bro 再说一遍"), None)
+        .await
+        .unwrap();
+    let request = &model.requests()[0];
+    assert!(request.system.contains("- bro：说人话（/bro，仅用户 /调用时使用）"), "{}", request.system);
+    let user_text = request.messages.last().unwrap().text();
+    assert!(user_text.contains("<invoked_skill name=\"bro\">"), "{user_text}");
+    assert!(user_text.contains("Restate simply."), "{user_text}");
+}
+
+/// A tool_use reply for `bot_ask_question`, shaped like Anthropic's SSE.
+fn ask_question_reply() -> MockReply {
+    let body = sse(&[
+        json!({"type":"message_start","message":{"usage":{"input_tokens":180,"output_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_ask","name":"bot_ask_question","input":{}}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"header\":\"合并确认\",\"question\":\"PR #231 检查全过，要合并吗？\",\"options\":[\"合并 PR\",\"先不合并\"]}"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":20}}),
+        json!({"type":"message_stop"}),
+    ]);
+    MockReply {
+        status: 200,
+        reason: "OK",
+        content_type: "text/event-stream",
+        body,
+    }
+}
+
+#[tokio::test]
+async fn ask_question_waits_for_the_overlay_and_feeds_the_answer_into_the_turn() {
+    let fx = fixture();
+    let pending: Arc<Mutex<Option<tokio::sync::oneshot::Sender<Vec<UserInputAnswer>>>>> =
+        Arc::new(Mutex::new(None));
+    let asked: Arc<Mutex<Vec<UserInputQuestion>>> = Arc::new(Mutex::new(Vec::new()));
+    let ask: AskUserFn = {
+        let pending = pending.clone();
+        let asked = asked.clone();
+        Arc::new(move |questions| {
+            *asked.lock().unwrap() = questions;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            *pending.lock().unwrap() = Some(tx);
+            rx
+        })
+    };
+    let frontdesk = fx.frontdesk.with_ask_user(ask);
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "ask1",
+            BOT_ASK_QUESTION,
+            json!({
+                "header": "合并确认",
+                "question": "PR #231 检查全过，要合并吗？",
+                "options": ["合并 PR", "先不合并"]
+            }),
+        ),
+        tool_turn(
+            "",
+            "ticket1",
+            BOT_TICKET_CREATE,
+            json!({
+                "title": "合并 PR",
+                "request": "合并 PR",
+                "project": "nia",
+                "brief": "合入后不发布"
+            }),
+        ),
+        reply("已按你的选择开单。"),
+    ]));
+    let run = frontdesk.run_turn(
+        model,
+        NativeTurnInput::user("turn_ask", "msg_ask", "帮我处理一下 PR"),
+        None,
+    );
+    let drive = async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if pending.lock().unwrap().is_some() {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "ask bridge was never called");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // The tool is parked on the overlay answer: only now do we deliver it.
+        let tx = pending.lock().unwrap().take().unwrap();
+        tx.send(vec![UserInputAnswer {
+            question_id: "q1".into(),
+            labels: vec!["合并 PR".into()],
+        }])
+        .unwrap();
+    };
+    let (outcome, ()) = tokio::join!(run, drive);
+    let outcome = outcome.unwrap();
+
+    // The question uses the existing session shape, not a second card format.
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].id, "q1");
+    assert_eq!(asked[0].header, "合并确认");
+    assert_eq!(asked[0].question, "PR #231 检查全过，要合并吗？");
+    assert_eq!(asked[0].options, vec!["合并 PR", "先不合并"]);
+    assert!(!asked[0].multi_select);
+
+    assert_eq!(outcome.tool_calls.len(), 2);
+    let ask_call = &outcome.tool_calls[0];
+    assert!(!ask_call.is_error, "{ask_call:?}");
+    assert!(ask_call.output.contains("\"status\":\"answered\""), "{}", ask_call.output);
+    assert!(ask_call.output.contains("\"selected\":[\"合并 PR\"]"), "{}", ask_call.output);
+    assert!(ask_call.output.contains("\"userInput\":\"合并 PR\""), "{}", ask_call.output);
+    assert!(
+        ask_call.receipt.as_deref().unwrap_or("").contains("用户选择：合并 PR"),
+        "{ask_call:?}"
+    );
+
+    // The chosen label is now the user's words for this turn: a later tool in
+    // the same round can quote it even though the typed text never said it.
+    let ticket_call = &outcome.tool_calls[1];
+    assert!(!ticket_call.is_error, "{ticket_call:?}");
+    let tickets = fx.core.bot.store().tickets(&fx.bot.id, None).unwrap();
+    assert_eq!(tickets.len(), 1);
+    assert_eq!(tickets[0].request, "合并 PR");
+    assert_eq!(outcome.reply, "已按你的选择开单。");
+}
+
+#[tokio::test]
+async fn ask_question_rejects_bad_input_and_never_invents_an_answer() {
+    // No bridge wired (e.g. a channel where the overlay cannot show): the
+    // tool refuses instead of pretending the user answered.
+    let fx = fixture();
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "ask_no_bridge",
+            BOT_ASK_QUESTION,
+            json!({ "question": "要合并吗？", "options": ["合并", "先不合并"] }),
+        ),
+        reply("好。"),
+    ]));
+    let outcome = fx
+        .frontdesk
+        .run_turn(model, NativeTurnInput::user("turn_nb", "msg_nb", "PR 看一下"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(
+        outcome.tool_calls[0].output.contains("没有连接问题浮层"),
+        "{}",
+        outcome.tool_calls[0].output
+    );
+
+    // Bad option lists are rejected before anything is shown.
+    let pending: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+    let ask: AskUserFn = {
+        let pending = pending.clone();
+        Arc::new(move |_| {
+            *pending.lock().unwrap() += 1;
+            let (_tx, rx) = tokio::sync::oneshot::channel();
+            rx
+        })
+    };
+    let frontdesk = NativeFrontDesk::new(deps(&fx.core), fx.bot.clone()).with_ask_user(ask);
+    let bad = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "ask_bad",
+            BOT_ASK_QUESTION,
+            json!({ "question": "选哪个？", "options": ["只有一个"] }),
+        ),
+        reply("抱歉。"),
+    ]));
+    let outcome = frontdesk
+        .run_turn(bad, NativeTurnInput::user("turn_bad", "msg_bad", "帮我选"), None)
+        .await
+        .unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(outcome.tool_calls[0].output.contains("2~3"), "{}", outcome.tool_calls[0].output);
+    assert_eq!(*pending.lock().unwrap(), 0, "invalid args never reach the overlay");
+
+    // A closed / unanswered overlay yields `closed`, not an invented choice,
+    // and nothing enters the turn's user words.
+    let ask: AskUserFn = Arc::new(move |_| {
+        // A closed overlay resolves with no labels.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = tx.send(Vec::new());
+        rx
+    });
+    let frontdesk = NativeFrontDesk::new(deps(&fx.core), fx.bot.clone()).with_ask_user(ask);
+    let closed = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "ask_closed",
+            BOT_ASK_QUESTION,
+            json!({ "question": "要合并吗？", "options": ["合并", "先不合并"] }),
+        ),
+        reply("那我先不动。"),
+    ]));
+    let outcome = frontdesk
+        .run_turn(closed, NativeTurnInput::user("turn_cl", "msg_cl", "PR 看一下"), None)
+        .await
+        .unwrap();
+    let call = &outcome.tool_calls[0];
+    assert!(!call.is_error, "{call:?}");
+    assert!(call.output.contains("\"status\":\"closed\""), "{}", call.output);
+    assert!(call.output.contains("\"note\""), "{}", call.output);
+    assert!(call.receipt.as_deref().unwrap_or("").contains("用户未回答提问"), "{call:?}");
+
+    // Heartbeat turns have nobody to click the overlay: refuse early.
+    let ask: AskUserFn = Arc::new(move |_| {
+        let (_tx, rx) = tokio::sync::oneshot::channel();
+        rx
+    });
+    let frontdesk = NativeFrontDesk::new(deps(&fx.core), fx.bot.clone()).with_ask_user(ask);
+    let heartbeat = Arc::new(ScriptedModel::new(vec![
+        tool_turn(
+            "",
+            "ask_hb",
+            BOT_ASK_QUESTION,
+            json!({ "question": "要清理吗？", "options": ["清理", "先不动"] }),
+        ),
+        reply("无异常。"),
+    ]));
+    let mut hb_input = NativeTurnInput::notice("turn_hb", "msg_hb", "巡检");
+    hb_input.source = "heartbeat".into();
+    let outcome = frontdesk.run_turn(heartbeat, hb_input, None).await.unwrap();
+    assert!(outcome.tool_calls[0].is_error);
+    assert!(outcome.tool_calls[0].output.contains("心跳"), "{}", outcome.tool_calls[0].output);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_question_through_the_session_overlay_writes_and_resolves_the_input_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    core.sessions.set_no_ipc_port();
+    let chat = "chat_native_ask_e2e";
+    create_chat(&core, chat).await;
+    let server = mock_server(vec![
+        models_catalog_reply(),
+        ask_question_reply(),
+        plain_reply("收到，按你的选择：合并 PR。"),
+    ]);
+    let _bot = make_native_bot(
+        &core,
+        chat,
+        "claude-native-test",
+        Some(server.base_url.clone()),
+        Some("native_slot_ask".into()),
+        NativeProvider::Anthropic,
+    );
+    save_credential(&core.bot, "native_slot_ask", "sk-ask-secret").unwrap();
+
+    core.doc_host
+        .queue_message(chat, "PR 看完可以合吗", Vec::new())
+        .expect("queue message");
+
+    // The tool parks on RunControls::request_input; the session pipeline
+    // writes the same open MessagePart::Input that the desktop overlay renders.
+    let mut request_id: Option<String> = None;
+    wait_for(
+        || {
+            let rows = entries(&core, chat);
+            for entry in &rows {
+                for part in &entry.parts {
+                    if let MessagePart::Input {
+                        request_id: id,
+                        questions,
+                        resolved,
+                        ..
+                    } = part
+                    {
+                        assert!(!*resolved, "the overlay question should start open");
+                        assert_eq!(questions.len(), 1);
+                        assert_eq!(questions[0].header, "合并确认");
+                        assert_eq!(questions[0].question, "PR #231 检查全过，要合并吗？");
+                        assert_eq!(questions[0].options, vec!["合并 PR", "先不合并"]);
+                        request_id = Some(id.clone());
+                        return true;
+                    }
+                }
+            }
+            false
+        },
+        "open input part from bot_ask_question",
+    )
+    .await;
+    let request_id = request_id.expect("request id");
+    // Nothing wrote a user message while asking.
+    assert_eq!(user_texts(&entries(&core, chat)), vec!["PR 看完可以合吗".to_owned()]);
+    assert_eq!(
+        core.sessions.session_status(chat).map(|status| status.status),
+        Some(SessionStatus::AwaitingInput)
+    );
+
+    // Picking an option is one explicit user answer on the existing channel.
+    let delivered = core
+        .sessions
+        .respond_input(
+            chat,
+            &request_id,
+            vec![UserInputAnswer {
+                question_id: "q1".into(),
+                labels: vec!["合并 PR".into()],
+            }],
+        )
+        .unwrap();
+    assert!(delivered, "live run should hold the pending resolver");
+
+    wait_for(
+        || assistant_text(&entries(&core, chat)).contains("收到，按你的选择：合并 PR。"),
+        "final reply after the answer",
+    )
+    .await;
+    wait_for(|| idle(&core, chat), "session to settle Idle").await;
+
+    // The answer is persisted on the Input part (doc sync/restart), the
+    // overlay closes, and no second user bubble was fabricated.
+    let rows = entries(&core, chat);
+    let input = rows
+        .iter()
+        .flat_map(|entry| entry.parts.iter())
+        .find_map(|part| match part {
+            MessagePart::Input { resolved, answers, .. } => Some((*resolved, answers.clone())),
+            _ => None,
+        })
+        .expect("input part");
+    assert!(input.0, "input part resolved after the answer");
+    let answers = input.1.expect("answers recorded on the part");
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].labels, vec!["合并 PR"]);
+    assert_eq!(user_texts(&rows), vec!["PR 看完可以合吗".to_owned()]);
+    let tool_error = rows
+        .iter()
+        .filter(|entry| entry.role == MessageRole::Assistant)
+        .flat_map(|entry| entry.parts.iter())
+        .find_map(|part| match part {
+            MessagePart::Tool { is_error, resolved, .. } => Some((*is_error, *resolved)),
+            _ => None,
+        });
+    assert_eq!(tool_error, Some((false, true)), "ask_question tool chip resolved ok");
+
+    // The model saw the user's chosen label as the tool result.
+    let requests = server.requests.lock().unwrap().clone();
+    let turns: Vec<&String> = requests
+        .iter()
+        .filter(|request| request.starts_with("POST /v1/messages"))
+        .collect();
+    assert_eq!(turns.len(), 2, "ask + final reply: {requests:?}");
+    assert!(turns[1].contains("tool_result"), "{}", turns[1]);
+    assert!(turns[1].contains("合并 PR"), "{}", turns[1]);
 
     core.shutdown().await;
 }

@@ -40,6 +40,7 @@ local function open(): any
 				needKind = "input",
 				workerChatId = "b1",
 				pullRequest = "https://github.com/blankPen/Nia/pull/186",
+				pullRequestState = "open",
 			}),
 			ticket(7, "占位 PR 链接不该显示", "done", {
 				workerChatId = "z1",
@@ -87,9 +88,12 @@ test("a Bot's main chat panel has a fixed Issues tab with its groups", function(
 	expect(app:has("#bots-issues-group-archived")).to_be(true)
 	expect(app:has("#bots-issue-tk-1")).to_be(true)
 	expect(app:has("#bots-issue-tk-2")).to_be(true)
-	-- (Both actions are there at rest, no hover needed.)
+	-- (The group headers carry no "New issue" plus: an issue is opened by
+	-- asking the Bot in its main chat.)
+	expect(app:has('#bots-issues-group-running >> role:button "New issue"')).to_be(false)
+	expect(app:has('#bots-issues-group-waiting >> role:button "New issue"')).to_be(false)
 	expect(app:has('#bots-issue-tk-2 >> role:button "Archive issue"')).to_be(true)
-	expect(app:has('#bots-issue-tk-1 >> role:button "Delete issue"')).to_be(true)
+	expect(app:has('#bots-issue-tk-1 >> role:button "Delete issue"')).to_be(false)
 	-- (The archived group starts folded.)
 	expect(app:has("#bots-issue-tk-5")).to_be(false)
 	app:click("#bots-issues-group-archived")
@@ -164,16 +168,16 @@ test("worker chats stay out of the left sidebar", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("deleting an issue removes it, and a peer's issue is deleted on its own device", function()
+test("archiving an issue keeps its record, and a peer archives on its own device", function()
 	local app = open()
 	app:click('#panel-strip >> role:tab "Issues"')
 	app:frames(20)
-	app:click('#bots-issue-tk-3 >> role:button "Delete issue"')
+	app:click('#bots-issue-tk-3 >> role:button "Archive issue"')
 	app:frames(30)
 	expect(app:has("#bots-issue-tk-3")).to_be(false)
 	expect(app:has("#bots-issues-group-todo")).to_be(false)
 	expect((app:state("bots_account.last") :: any).params.targetDeviceId).to_be(nil)
-	-- (A peer's ticket is deleted through the device that holds its ledger.)
+	expect(status_of(app, "tk-3")).to_be("todo")
 	app:set_state("bot_tickets", {
 		state = "ready",
 		tickets = {
@@ -182,12 +186,12 @@ test("deleting an issue removes it, and a peer's issue is deleted on its own dev
 	} :: any)
 	app:frames(20)
 	expect(app:has("#bots-issue-tk-6")).to_be(true)
-	expect(app:has('#bots-issue-tk-6 >> role:button "Delete issue"')).to_be(true)
+	expect(app:has('#bots-issue-tk-6 >> role:button "Delete issue"')).to_be(false)
 	expect(app:has('#bots-issue-tk-6 >> role:button "Archive issue"')).to_be(true)
-	app:click('#bots-issue-tk-6 >> role:button "Delete issue"')
+	app:click('#bots-issue-tk-6 >> role:button "Archive issue"')
 	app:frames(30)
 	local last = app:state("bots_account.last") :: any
-	expect(last.method).to_be("DeleteTicket")
+	expect(last.method).to_be("ArchiveTicket")
 	expect(last.params.ticketId).to_be("tk-6")
 	expect(last.params.targetDeviceId).to_be("dev-other")
 	expect(app:has("#bots-issue-tk-6")).to_be(false)
@@ -209,7 +213,7 @@ test("a remote Bot's tickets are edited here, naming its device even without a d
 	app:frames(20)
 	for _, id in { "tk-1", "tk-2", "tk-3", "tk-4" } do
 		expect(app:has(`#bots-issue-{id}`)).to_be(true)
-		expect(app:has(`#bots-issue-{id} >> role:button "Delete issue"`)).to_be(true)
+		expect(app:has(`#bots-issue-{id} >> role:button "Delete issue"`)).to_be(false)
 		expect(app:has(`#bots-issue-{id} >> role:button "Archive issue"`)).to_be(true)
 		expect(app:has(`#bots-issue-{id} >> role:button "Change status"`)).to_be(true)
 	end
@@ -230,8 +234,8 @@ test("an issue row shows its pull request and clicking it opens the link without
 	local app = open()
 	app:click('#panel-strip >> role:tab "Issues"')
 	app:frames(20)
-	expect(app:has('#bots-issue-tk-2 >> role:button "PR #186"')).to_be(true)
-	expect(app:has('#bots-issue-tk-1 >> role:button "PR #186"')).to_be(false)
+	expect(app:has('#bots-issue-tk-2 >> role:button "Pull request 186, open"')).to_be(true)
+	expect(app:has('#bots-issue-tk-1 >> role:button "Pull request 186, open"')).to_be(false)
 	app:click('#bots-issue-pr-tk-2')
 	app:frames(20)
 	expect(app:state("links_last")).to_be("app:https://github.com/blankPen/Nia/pull/186")
@@ -241,6 +245,31 @@ test("an issue row shows its pull request and clicking it opens the link without
 		expect(tab.kind).never.to_be("worker")
 	end
 	expect(app:state("shell_route_path")).to_be("/session/a1")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a pull request chip names its open, merged, closed or draft state", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	expect(app:has('#bots-issue-tk-2 >> role:button "Pull request 186, open"')).to_be(true)
+	for _, state in ipairs({ "merged", "closed", "draft" }) do
+		app:set_state("bot_tickets", {
+			state = "ready",
+			tickets = {
+				ticket(2, "补 relay 单测", "waiting", {
+					alias = "relay",
+					needKind = "input",
+					workerChatId = "b1",
+					pullRequest = "https://github.com/blankPen/Nia/pull/186",
+					pullRequestState = state,
+				}),
+			},
+		} :: any)
+		app:frames(10)
+		expect(app:has(`#bots-issue-tk-2 >> role:button "Pull request 186, {state}"`)).to_be(true)
+		expect(app:has(`#bots-issue-pr-tk-2`)).to_be(true)
+	end
 	expect(app:error()).to_be(nil)
 end)
 
@@ -287,6 +316,25 @@ test("dragging a ticket onto another status group changes its status", function(
 	expect(status_of(app, "tk-2")).to_be("done")
 	expect(app:has("#bots-issues-group-waiting")).to_be(false)
 	expect(app:has("#bots-issue-tk-2")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("marking a verified issue done opens manual confirmation without changing status", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:set_state("bot_tickets", {
+		state = "ready",
+		tickets = { ticket(6, "Legacy delivery", "waiting", { completionPolicy = "verified-pull-request" }) },
+	} :: any)
+	app:frames(20)
+	app:click("#bots-issue-status-tk-6")
+	app:frames(15)
+	app:click('role:option "Completed"')
+	app:frames(20)
+	expect(app:tree()).to_contain("Confirm delivery by hand")
+	expect(app:tree()).to_contain("Pull request URL")
+	expect(status_of(app, "tk-6")).to_be("waiting")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -392,5 +440,164 @@ test("waiting on external checks is its own read-only group and opens outcome de
 	app:frames(20)
 	expect(app:tree()).to_contain("Outcome details")
 	expect(app:tree()).to_contain("Waiting on external checks")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a Bot's main chat keeps one Tasks tab, migrated and deduplicated across opens", function()
+	local app = open()
+	local function tabs(): { any }
+		return ((app:state("panel_sessions") :: any)["chat:a1"] or {}).tabs or {}
+	end
+	local function tasks_tabs(): { any }
+		local out = {}
+		for _, tab in tabs() do
+			if tab.kind == "tasks" then
+				table.insert(out, tab)
+			end
+		end
+		return out
+	end
+	local function rebuild_panel()
+		local n = ((app:state("shell_boundary_generations") :: any) or {})["@app/screens/panel"] or 0
+		app:set_state("shell_boundary_generations", { ["@app/screens/panel"] = n + 1 })
+		app:frames(30)
+	end
+	local found = tasks_tabs()
+	expect(#found).to_be(1)
+	expect(found[1].bot).to_be("bot-main")
+	-- Reopening the panel finds the same tabs, never another Tasks.
+	rebuild_panel()
+	found = tasks_tabs()
+	expect(#found).to_be(1)
+	expect(found[1].bot).to_be("bot-main")
+
+	-- A panel saved by an older build: its Tasks tabs carry no Bot (and a
+	-- second copy had already been added). Opening it collapses them to one,
+	-- claiming it for the Bot.
+	local sessions = table.clone(app:state("panel_sessions") :: any)
+	local old = sessions["chat:a1"]
+	local old_tabs = {}
+	for _, tab in old.tabs do
+		if tab.kind ~= "tasks" then
+			table.insert(old_tabs, tab)
+		end
+	end
+	table.insert(old_tabs, { id = "tab900", kind = "tasks" })
+	table.insert(old_tabs, { id = "tab901", kind = "tasks" })
+	sessions["chat:a1"] = {
+		tabs = old_tabs,
+		active = "tab901",
+		visited = { "tab901", "tab900", old.active or old_tabs[1].id },
+	}
+	app:set_state("panel_sessions", sessions)
+	rebuild_panel()
+	found = tasks_tabs()
+	expect(#found).to_be(1)
+	expect(found[1].id).to_be("tab900")
+	expect(found[1].bot).to_be("bot-main")
+	expect((app:state("panel_sessions") :: any)["chat:a1"].active).to_be("tab900")
+	expect(#tabs()).to_be(#old_tabs - 1)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a worker opens on the left as a temporary session with its workspace and terminal", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:click("#bots-issue-tk-1")
+	app:frames(30)
+	local sessions = app:state("panel_sessions") :: any
+	local worker = nil
+	for _, tab in sessions["chat:a1"].tabs or {} do
+		if tab.kind == "worker" and tab.chat == "a2" then
+			worker = tab.id
+		end
+	end
+	expect(worker ~= nil).to_be(true)
+	expect(app:has(`#panel-tab-{worker}-open-left`)).to_be(true)
+	app:click(`#panel-tab-{worker}-open-left`)
+	app:frames(30)
+	-- (The worker chat is now the page's session, its own panel open.)
+	expect(app:state("shell_route_path")).to_be("/session/a2")
+	local left = app:state("panel_sessions") :: any
+	local files, terminal = nil, nil
+	for _, tab in (left["chat:a2"] or {}).tabs or {} do
+		if tab.kind == "files" then
+			files = tab.id
+		elseif tab.kind == "terminal" then
+			terminal = tab.id
+		end
+	end
+	expect(files ~= nil).to_be(true)
+	expect(terminal ~= nil).to_be(true)
+	expect(left["chat:a2"].active).to_be(files)
+	local panels = app:state("shell_panel_open") :: any
+	expect(panels["a2"]).to_be(true)
+	-- (One temporary row says whose worker it is; the session list itself
+	-- hasn't added any worker chat.)
+	expect(app:has("#sidebar-worker")).to_be(true)
+	expect(app:tree("#sidebar-worker")).to_contain("tk-1 · 修复登录超时")
+	local tree = app:tree(SIDE)
+	expect(tree).never.to_contain("Write the docs")
+	expect(tree).never.to_contain("Ship the release")
+	expect(tree).never.to_contain("Tidy the tests")
+	expect(tree).to_contain("Answer the review")
+	-- (Where the window would come back to is still the Bot's main chat.)
+	app:frames(10)
+	expect(app:state("shell_last_route")).to_be("/session/a1")
+	-- (Exiting returns to the Bot's main chat, the worker's tab in front in
+	-- its panel, and the temporary row gone.)
+	app:click("#sidebar-worker-close")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/session/a1")
+	expect(app:has("#sidebar-worker")).to_be(false)
+	local back = app:state("panel_sessions") :: any
+	expect(back["chat:a1"].active).to_be(worker)
+	expect(app:has('#panel-strip >> role:tab "tk-1 · 修复登录超时"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a worker on the left leaves with the page and never piles up in the sidebar", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	app:click("#bots-issue-tk-1")
+	app:frames(30)
+	local function quick_action(): string
+		local sessions = app:state("panel_sessions") :: any
+		for _, tab in sessions["chat:a1"].tabs or {} do
+			if tab.kind == "worker" and tab.chat == "a2" then
+				return `#panel-tab-{tab.id}-open-left`
+			end
+		end
+		return ""
+	end
+	local button = quick_action()
+	expect(button ~= "").to_be(true)
+	-- (Opened, closed, opened again: still one temporary row, no session added.)
+	app:click(button)
+	app:frames(30)
+	expect(app:has("#sidebar-worker")).to_be(true)
+	app:click("#sidebar-worker-close")
+	app:frames(30)
+	expect(app:has("#sidebar-worker")).to_be(false)
+	app:click(button)
+	app:frames(30)
+	expect(app:has("#sidebar-worker")).to_be(true)
+	-- (Going to another session leaves the worker's page; the row goes with it.)
+	app:click('#shell-sidebar >> role:button "Answer the review"')
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/session/b2")
+	expect(app:has("#sidebar-worker")).to_be(false)
+	app:click('#shell-sidebar >> role:button "Keeper"')
+	app:frames(30)
+	expect(app:has("#sidebar-worker")).to_be(false)
+	local tree = app:tree(SIDE)
+	expect(tree).never.to_contain("Write the docs")
+	expect(tree).never.to_contain("Ship the release")
+	expect(tree).never.to_contain("Tidy the tests")
+	-- (The worker's tab is still in the Bot's home panel, now the page's
+	-- worker tab just as before.)
+	expect(app:has('#panel-strip >> role:tab "tk-1 · 修复登录超时"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

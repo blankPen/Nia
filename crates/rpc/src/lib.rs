@@ -227,6 +227,13 @@ pub mod methods {
     /// suggestions}`. Records a heartbeat turn's structured result (only a
     /// Bot's own agent or the person may call it).
     pub const HEARTBEAT_SUBMIT: &str = "HeartbeatSubmit";
+    /// `{botId, question, options, multiSelect?, header?}` →
+    /// `{shown, requestId, status, options, note}`. Writes an open input part
+    /// into the Bot's home chat so the existing question overlay shows it;
+    /// the person's pick arrives as `RespondInput` and is delivered as the
+    /// next user turn. Only the Bot's own main-session agent may call it.
+    /// There is no answer field: only the person's answer answers it.
+    pub const BOT_ASK_QUESTION: &str = "BotAskQuestion";
     /// `{botId}` → `{queued}`. Runs one heartbeat now, bypassing interval,
     /// quiet hours and fingerprint (still recorded in history and budgets).
     pub const TRIGGER_BOT_HEARTBEAT: &str = "TriggerBotHeartbeat";
@@ -235,12 +242,6 @@ pub mod methods {
     /// states and are refused). A live worker is interrupted; `todo` is
     /// queued for dispatch again. Caller must not be an Agent.
     pub const SET_TICKET_STATUS: &str = "SetTicketStatus";
-    /// `{botId, spaceId}` → current bounded automation grant (never an authority by itself).
-    pub const GET_OUTCOME_GRANT: &str = "GetOutcomeGrant";
-    /// Owner-only. `{botId, spaceId, expectedRevision, mode, repository,
-    /// baseBranch, expiresAt}`. Observe withdraws every write capability;
-    /// writes need an exact repository, bound worktree project and future expiry.
-    pub const SET_OUTCOME_GRANT: &str = "SetOutcomeGrant";
     /// `{ticketId, goalRevision, controlRevision, command}`. A person may pause,
     /// resume, cancel, reopen or amend a goal; revision conflicts refuse.
     pub const CONTROL_OUTCOME: &str = "ControlOutcome";
@@ -267,6 +268,32 @@ pub mod methods {
     pub const CREATE_BOT_TASK: &str = "CreateBotTask";
     /// `{taskId}` → `BotTask`. Stops the background chat if it is running.
     pub const CANCEL_BOT_TASK: &str = "CancelBotTask";
+
+    /// Scheduled tasks as `ScheduledTask` rows: current list first, then
+    /// every change. `{changes:true}` gets keyed diffs (`id`).
+    pub const WATCH_SCHEDULED_TASKS: &str = "WatchScheduledTasks";
+    /// One snapshot of the scheduled task list.
+    pub const LIST_SCHEDULED_TASKS: &str = "ListScheduledTasks";
+    /// `{taskId}` → the whole `ScheduledTask`.
+    pub const GET_SCHEDULED_TASK: &str = "GetScheduledTask";
+    /// `{name, prompt, projectSpaceId?, projectName?, projectPath?,
+    /// schedule, enabled?}` → the new `ScheduledTask`.
+    pub const CREATE_SCHEDULED_TASK: &str = "CreateScheduledTask";
+    /// `{taskId, name, prompt, projectSpaceId?, projectName?, projectPath?,
+    /// schedule}` → the updated `ScheduledTask`.
+    pub const UPDATE_SCHEDULED_TASK: &str = "UpdateScheduledTask";
+    /// `{taskId}` → `{deleted}`. Removes the task and its run history.
+    pub const DELETE_SCHEDULED_TASK: &str = "DeleteScheduledTask";
+    /// `{taskId, enabled}` → the `ScheduledTask`.
+    pub const SET_SCHEDULED_TASK_ENABLED: &str = "SetScheduledTaskEnabled";
+    /// `{taskId}` → the started `ScheduledTaskRun` (status `running`).
+    /// Bypasses the schedule; does not move the next scheduled slot.
+    pub const RUN_SCHEDULED_TASK: &str = "RunScheduledTask";
+    /// `{taskId?, limit?}` → `ScheduledTaskRun` rows, newest first.
+    pub const LIST_SCHEDULED_TASK_RUNS: &str = "ListScheduledTaskRuns";
+    /// `{runId}` → `ScheduledTaskRun`. Interrupts its chat and marks the run
+    /// cancelled.
+    pub const CANCEL_SCHEDULED_TASK_RUN: &str = "CancelScheduledTaskRun";
     /// `{botId, text, topic?}` → `{stored}`. Writes one line into `MEMORY.md`
     /// (or `memory/<topic>.md`, leaving an index line that points at it); a
     /// duplicate is not written twice.
@@ -278,6 +305,19 @@ pub mod methods {
     /// `{botId, candidateId, review: "accepted"|"rejected"|"archived"}`：
     /// 人工审核一条待确认记忆候选（accepted 会写入长期记忆）。
     pub const REVIEW_BOT_MEMORY: &str = "ReviewBotMemory";
+    /// `{botId}` → `{candidates: [...], revisions: [...]}`. Skill candidates
+    /// are proposals only; accepting creates a new revision for new attempts.
+    pub const LIST_BOT_SKILLS: &str = "ListBotSkills";
+    /// `{botId, name, text, evidence, sourceTicket?, id?}` → `{candidate}`.
+    pub const PROPOSE_BOT_SKILL: &str = "ProposeBotSkill";
+    /// `{botId, candidateId, review: "accepted"|"rejected"}` → `{changed, revision?}`.
+    pub const REVIEW_BOT_SKILL: &str = "ReviewBotSkill";
+    /// `{botId, name, toRevision}` → `{changed, revision?}`. Puts an older
+    /// revision's text back as a new immutable revision; history stays.
+    pub const ROLLBACK_BOT_SKILL: &str = "RollbackBotSkill";
+    /// `{botId, name, retired}` → `{changed}`. Stops a skill reaching new
+    /// attempts without deleting its revisions.
+    pub const RETIRE_BOT_SKILL: &str = "RetireBotSkill";
     pub const UPSERT_BOT_CHANNEL: &str = "UpsertBotChannel";
     pub const LIST_BOT_CHANNELS: &str = "ListBotChannels";
     pub const DELETE_BOT_CHANNEL: &str = "DeleteBotChannel";
@@ -810,6 +850,21 @@ pub mod methods {
     pub const CANCEL_MCP_AUTH: &str = "CancelMcpAuth";
     pub const DISCONNECT_MCP_AUTH: &str = "DisconnectMcpAuth";
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
+
+    // ── Activity log, viewer and error feedback ──────────────────────────────
+    /// `LogQuery` → `LogQueryResult`: one page of the structured activity log.
+    pub const QUERY_ACTIVITY_LOGS: &str = "QueryActivityLogs";
+    /// `{}` → `{url}`: the loopback URL of the engine's log viewer page (started
+    /// on demand). Only this device's app asks; it opens the URL in a browser.
+    pub const GET_LOG_VIEWER_URL: &str = "GetLogViewerUrl";
+    /// `{}` → `FeedbackStatus`: whether automatic error feedback is on, where
+    /// it would go and what is waiting to be reported.
+    pub const GET_FEEDBACK_SETTINGS: &str = "GetFeedbackSettings";
+    /// `{enabled}` → `FeedbackStatus`: turn "反馈错误日志" on or off.
+    pub const SET_FEEDBACK_SETTINGS: &str = "SetFeedbackSettings";
+    /// `{message, chatId?}` → `ManualReportOutcome`: a user's active
+    /// `/feedback` report; queues a background analysis run with recent logs.
+    pub const REPORT_FEEDBACK: &str = "ReportFeedback";
 }
 
 /// Methods answered only over this device's own local IPC, never to a peer
@@ -831,6 +886,13 @@ pub fn local_only(method: &str) -> bool {
             // This device's background engine: whether it outlives its app.
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
+            // This device's activity log and the error-feedback switch: local
+            // data, never forwarded to or read from another device.
+            | methods::QUERY_ACTIVITY_LOGS
+            | methods::GET_LOG_VIEWER_URL
+            | methods::GET_FEEDBACK_SETTINGS
+            | methods::SET_FEEDBACK_SETTINGS
+            | methods::REPORT_FEEDBACK
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // The worktree cleanup deletes folders on THIS device's disk: a
@@ -913,6 +975,11 @@ pub fn local_only(method: &str) -> bool {
             | methods::DELETE_BOT_MEMORY
             | methods::CONSOLIDATE_BOT_MEMORY
             | methods::REVIEW_BOT_MEMORY
+            | methods::LIST_BOT_SKILLS
+            | methods::PROPOSE_BOT_SKILL
+            | methods::REVIEW_BOT_SKILL
+            | methods::ROLLBACK_BOT_SKILL
+            | methods::RETIRE_BOT_SKILL
     )
 }
 
@@ -1064,7 +1131,12 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::CANCEL_BOT_TASK
             | methods::BOT_MEMORY_REMEMBER
             | methods::BOT_RULE_REMEMBER
+            | methods::LIST_BOT_SKILLS
+            | methods::PROPOSE_BOT_SKILL
             | methods::HEARTBEAT_SUBMIT
+            | methods::BOT_ASK_QUESTION
+            // Reading the activity log for troubleshooting (read-only).
+            | methods::QUERY_ACTIVITY_LOGS
     )
 }
 

@@ -23,6 +23,24 @@ pub struct WorkerTarget {
     pub control_revision: u64,
 }
 
+impl WorkerTarget {
+    pub fn from_ticket(ticket: &Ticket) -> Self {
+        Self {
+            ticket_id: ticket.id.clone(),
+            attempt: ticket.attempt,
+            result_revision: ticket.result_revision,
+            goal_revision: ticket.goal_revision,
+            control_revision: ticket.control_revision,
+        }
+    }
+
+    pub fn allows(&self, ticket: &Ticket, chat_id: &str) -> bool {
+        !ticket.status.is_closed() && !ticket.paused && !ticket.archived
+            && ticket.worker_chat_id.as_deref() == Some(chat_id)
+            && *self == Self::from_ticket(ticket)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Incoming {
     pub bot_id: String,
@@ -34,7 +52,6 @@ pub struct Incoming {
     pub attachments: Vec<String>,
     /// Projects this principal may name for this request.
     pub projects: Vec<ProjectBinding>,
-    pub grant_revisions: std::collections::BTreeMap<String, u64>,
     pub worker: Option<WorkerTarget>,
 }
 
@@ -96,6 +113,10 @@ pub struct Proposal {
     pub scope: String,
     pub project: String,
     pub acceptance: String,
+    /// Optional locator: an excerpt (from this or an earlier turn) that points
+    /// at the user's words. Missing or paraphrased values never block a plan;
+    /// the item is already traceable through `requestId`.
+    #[serde(default)]
     pub source_ref: String,
     #[serde(default)]
     pub branch_slug: String,
@@ -185,7 +206,32 @@ fn load_items(conn: &Connection, id: &str) -> Result<Vec<Item>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Match a project named by the Bot against the projects this request may use.
+/// Accepts either the canonical `spaceId` or the alias shown on the board.
+pub fn resolve_project<'a>(
+    projects: &'a [ProjectBinding], wanted: &str,
+) -> Option<&'a ProjectBinding> {
+    let wanted = wanted.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    projects.iter().find(|project| project.space_id == wanted)
+        .or_else(|| projects.iter().find(|project| project.alias.eq_ignore_ascii_case(wanted)))
+}
+
 impl BotStore {
+    pub fn request_for_ticket(&self, ticket_id: &str) -> Result<Option<Request>> {
+        self.with(|conn| {
+            Ok(conn.query_row(
+                "SELECT r.id, r.incoming, r.plan_rev, r.handed_off, r.error
+                 FROM bot_request_items i JOIN bot_requests r ON r.id = i.request_id
+                 WHERE i.ticket_id = ?1",
+                [ticket_id],
+                read_request,
+            ).optional()?)
+        })
+    }
+
     pub fn accept_request(&self, incoming: &Incoming) -> Result<Request> {
         let key = incoming.source_key();
         self.with(|conn| {
@@ -259,6 +305,19 @@ impl BotStore {
         })
     }
 
+    /// Desktop messages whose intake is on disk but whose hand-off to the
+    /// queue was not acknowledged before the engine exited.
+    pub fn pending_desktop_requests(&self) -> Result<Vec<Request>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(&format!(
+                "SELECT {REQUEST_COLUMNS} FROM bot_requests
+                 WHERE channel = 0 AND handed_off = 0 AND error IS NULL ORDER BY received_at, id",
+            ))?;
+            let rows = statement.query_map([], read_request)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn finish_request_handoff(&self, id: &str, error: Option<&str>) -> Result<()> {
         self.with(|conn| {
             conn.execute(
@@ -294,7 +353,9 @@ impl BotStore {
                 return Err(StoreError::Invalid("plan requires 1–16 items".into()));
             }
             for (ordinal, proposal) in proposals.iter().enumerate() {
-                let Some(project) = projects.iter().find(|project| project.space_id == proposal.project) else {
+                // The Bot may name a project by alias or spaceId; store the
+                // canonical spaceId so materialize validates the same value.
+                let Some(project) = resolve_project(projects, &proposal.project) else {
                     return Err(StoreError::Invalid("project is outside the request's scope".into()));
                 };
                 if proposal.completion_policy == TicketCompletionPolicy::VerifiedPullRequest
@@ -306,17 +367,17 @@ impl BotStore {
                         ordinal + 1
                     )));
                 }
-                let quote = proposal.source_ref.trim();
                 if proposal.goal.trim().is_empty() || proposal.scope.trim().is_empty()
-                    || proposal.acceptance.trim().is_empty() || quote.is_empty()
-                    || !words.contains(quote)
+                    || proposal.acceptance.trim().is_empty()
                 {
                     return Err(StoreError::Invalid(format!("invalid plan item {}", ordinal + 1)));
                 }
+                let mut stored = proposal.clone();
+                stored.project = project.space_id.clone();
                 tx.execute(
                     "INSERT INTO bot_request_items (item_id, request_id, ordinal, proposal)
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![crate::new_ulid(), id, ordinal as u32, json(proposal)?],
+                    params![crate::new_ulid(), id, ordinal as u32, json(&stored)?],
                 )?;
             }
             tx.execute("UPDATE bot_requests SET plan_rev = 1 WHERE id = ?1", [id])?;
@@ -398,8 +459,6 @@ mod tests {
             text: text.into(),
             attachments: vec![],
             projects: vec![project("space_a"), project("space_b")],
-            grant_revisions: ["space_a".to_string(), "space_b".to_string()]
-                .into_iter().map(|id| (id, 1)).collect(),
             worker: None,
         }
     }
@@ -454,15 +513,30 @@ mod tests {
     }
 
     #[test]
-    fn plan_rejects_unknown_project_and_invented_quote() {
+    fn plan_rejects_unknown_project_and_accepts_alias_or_missing_locator() {
         let store = BotStore::open_in_memory().unwrap();
-        let request = store.accept_request(&desktop("m2", "修一")).unwrap();
+        let mut incoming = desktop("m2", "单独开一个工单重新好好设计实现下吧");
+        incoming.projects[0].alias = "nia".into();
+        let request = store.accept_request(&incoming).unwrap();
         store.finish_request_handoff(&request.id, None).unwrap();
         let mut wrong_project = proposal("修一", "修一");
         wrong_project.project = "space_other".into();
-        assert!(store.submit_request_plan(&request.id, "修一", &[wrong_project]).is_err());
-        assert!(store.submit_request_plan(&request.id, "修一", &[proposal("修一", "假的原文")]).is_err());
+        assert!(store.submit_request_plan(&request.id, &incoming.text, &[wrong_project]).is_err());
         assert!(store.request_plan(&request.id).unwrap().is_empty());
+
+        // The Bot may name the project by its board alias, and the locator is
+        // optional: a paraphrase or empty sourceRef never blocks the plan.
+        let mut by_alias = proposal("重新设计", "");
+        by_alias.project = "nia".into();
+        let mut paraphrased = proposal("补实现", "上一轮说的设计方案");
+        paraphrased.project = "space_a".into();
+        let items = store
+            .submit_request_plan(&request.id, &incoming.text, &[by_alias, paraphrased])
+            .unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|item| item.proposal.project == "space_a"));
+        assert_eq!(items[0].proposal.source_ref, "");
+        assert_eq!(items[1].proposal.source_ref, "上一轮说的设计方案");
     }
 
     #[test]
@@ -475,6 +549,9 @@ mod tests {
             store.finish_request_handoff(&request.id, None).unwrap();
             let items = store.submit_request_plan(&request.id, "修一", &[proposal("修一", "修一")]).unwrap();
             let (ticket, _) = store.materialize_request_item(&request.id, &items[0].item_id, &request.incoming.text).unwrap();
+            let origin = store.request_for_ticket(&ticket.id).unwrap().unwrap();
+            assert_eq!(origin.id, request.id);
+            assert_eq!(origin.incoming, request.incoming);
             let (repeat, reused) = store.materialize_request_item(&request.id, &items[0].item_id, &request.incoming.text).unwrap();
             assert!(reused);
             assert_eq!(ticket.id, repeat.id);
@@ -494,6 +571,8 @@ mod tests {
         let incoming = desktop("m4", "改一下");
         let request = store.accept_request(&incoming).unwrap();
         assert!(!request.handed_off);
+        assert_eq!(store.pending_desktop_requests().unwrap(), vec![request.clone()]);
+        assert!(store.pending_channel_requests().unwrap().is_empty());
         assert!(store.submit_request_plan(&request.id, "改一下", &[proposal("改一下", "改一下")]).is_err());
 
         let worker = Incoming {

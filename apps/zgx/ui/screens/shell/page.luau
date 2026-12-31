@@ -45,6 +45,7 @@ export type Props = {
 	-- The Bots screens stand in the page's place, in the chat's.
 	bots: (() -> Node)?,
 	usage: (() -> Node)?,
+	scheduled: (() -> Node)?,
 }
 
 -- The title bar's height (Nia's): the pages start under it, the
@@ -112,6 +113,10 @@ return function(props: Props): Node
 	-- The usage page open: a page of its own in the chat's place.
 	local function on_usage(): boolean
 		return route.current:get().name == "usage"
+	end
+	-- The scheduled tasks page open: a page of its own in the chat's place.
+	local function on_scheduled(): boolean
+		return route.current:get().name == "scheduled"
 	end
 
 	-- What the chat route shows, under the title bar: a new chat, or a
@@ -703,8 +708,11 @@ return function(props: Props): Node
 	-- (Open for this session, and the window has room for it: hidden for
 	-- room, it stays open, and comes back as the window widens.)
 	-- (A plugin's page has a panel of its own too: its plugin's tabs.)
+	-- (Not under settings: it stands in the page's place, the panel steps
+	-- aside; its open flag and width are kept, so it comes back as it was
+	-- on leaving.)
 	local shown = ui.computed(function(): boolean
-		return props.files:get() and (in_session() or on_plugin() or home()) and fit.current:get().right
+		return props.files:get() and not away() and (in_session() or on_plugin() or home()) and fit.current:get().right
 	end)
 	-- The title bar's actions row (the controls at the window's right: the
 	-- session overview's toggle and the panel's, a session's details),
@@ -1922,7 +1930,7 @@ return function(props: Props): Node
 		h_full = true,
 		relative = true,
 		hidden = function(): boolean
-			return away() or on_bots() or on_usage()
+			return away() or on_bots() or on_usage() or on_scheduled()
 		end,
 		on_mount = function(el: any)
 			splits.set_area(el)
@@ -2095,6 +2103,24 @@ return function(props: Props): Node
 				props.usage(),
 			}
 			else nil,
+		-- (The scheduled tasks page, in the page's place, like the usage one.)
+		if props.scheduled
+			then ui.column {
+				grow = 1,
+				min_w = 0,
+				h_full = true,
+				overflow = "hidden",
+				pointer_events = "auto",
+				bg = ds.material.pick("$nia.pane.tint", "$nia.pane.solid"),
+				border = 1,
+				border_color = "$nia.inset.edge",
+				rounded = "$nia.inset.radius",
+				hidden = function(): boolean
+					return not on_scheduled()
+				end,
+				props.scheduled(),
+			}
+			else nil,
 		beside,
 		panel_edge,
 		-- The sessions open, along the whole top bar: from just past the sidebar's
@@ -2196,12 +2222,13 @@ return function(props: Props): Node
 				build = function(): Node
 					local function chosen(value: string): () -> boolean
 						return function(): boolean
-							return prefs.chat_width:get() == value
+							-- (While a custom width is on, none of the presets is.)
+							return prefs.chat_width:get() == value and not prefs.chat_width_custom:get()
 						end
 					end
 					local function choose(value: string): () -> ()
 						return function()
-							prefs.chat_width:set(value)
+							prefs.choose_chat_width(value)
 							settings_open:set(false)
 						end
 					end

@@ -379,6 +379,25 @@ impl CheckoutChangeRequests {
         result
     }
 
+    /// PR description, files and diff for the pre-merge risk review.
+    pub(crate) async fn delivery_review_material(
+        &self,
+        cwd: &Path,
+        url: &str,
+    ) -> Result<crate::source_control::DeliveryMaterial, ChangeRequestError> {
+        self.inner.lookup.delivery_material(cwd, url).await
+    }
+
+    /// Merge the bound PR with `gh pr merge --merge`.
+    pub(crate) async fn merge_delivery(
+        &self,
+        cwd: &Path,
+        url: &str,
+        head: &str,
+    ) -> Result<(), ChangeRequestError> {
+        self.inner.lookup.merge_bound_delivery(cwd, url, head).await
+    }
+
     pub(crate) fn delivery_project(&self, repository: &str) -> Arc<AsyncMutex<Instant>> {
         let mut projects = self.inner.delivery_projects.lock().unwrap_or_else(PoisonError::into_inner);
         projects.retain(|_, slot| slot.strong_count() > 0);

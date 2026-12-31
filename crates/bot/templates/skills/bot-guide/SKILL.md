@@ -43,10 +43,17 @@ description: Nia Bot Issue 工具与异常处理。常规聊天、状态查询�
 - 结束时会收到 `[后台任务回报]`。把简述转告用户；用户要细节时用 `bot_task_get` 取完整结果。结果里写「需要人」时照实转达。
 - 用户问有哪些任务用 `bot_task_list`；明确要求停止某个任务用 `bot_task_cancel`。
 
+## 自己的 skill
+
+- 用户说「给自己装个 skill」「安装这个 skill」时用 `bot_skill_install`，不要开 Issue、不要往项目仓库里装。
+- `source`：`owner/repo`、`https://github.com/owner/repo`（可带 `/tree/<ref>/<子路径>`，如 `https://github.com/backnotprop/bro/tree/main/skills/bro`）、其他 git 地址或本机目录；仓库里有多个 skill 或 SKILL.md 在子目录时用 `skill` 指定名称；`rev` 可钉分支、tag 或提交；`request` 逐字引用本轮用户原话。
+- 装好后用 `bot_skill_list` 确认名称出现在列表里，再告诉用户。正文写在 `.agents/skills/<名称>/SKILL.md`（同时镜像到 `.claude/skills/<名称>/`），是 Bot 文件夹里的文件，不需要重启。
+- 用户消息以 `/<名称>` 开头就是显式调用：引擎会把该 skill 正文附在本轮消息后面。`disable-model-invocation: true` 的 skill 只有用户这样调用时才能用，不要自己主动读或使用。
+
 ## worker 需要人时
 
 - 普通问题需要用户的真实答案。使用 `bot_ticket_answer` 带上 Issue 编号与答案。需要审批或评审时，引导用户在收件箱或 worker 会话亲自处理。
 - 用户明确要求取消且目标唯一时，用 `bot_ticket_update` 取消并核对回执。终态不能重开。用户明确要求再做一次才考虑新单。
 - worker 失败时，先看引擎是否已自动重试或转为等待。需要诊断时用 `bot_ticket_get` 看证据，再按需用 `get_chat` 或 `read_chat` 查看 worker。不要因一时没有消息就打断它。
-- 完成按 Issue 的 completionPolicy 和证据判断。命令、人工评审、PR 创建和合并各有不同条件。worker 回报与任务板冲突时，以最新 Issue 详情为准。回报不授权开新单。
+- 完成按 Issue 的 completionPolicy 和证据判断。命令、人工评审、PR 创建和合并各有不同条件。worker 回报与任务板冲突时，以最新 Issue 详情为准。回报不授权开新单。verified-pull-request 工单默认等引擎自动验收；只有用户本轮明确要求人工收口时，才用 `bot_ticket_update` 置为 done，`request` 必须逐字引用本轮用户完整原话，引擎会把结果标记为 manualConfirmation（附 userInstruction），不等同于 CI 通过或已合并。
 - 任务状态留在 Issue。长期生效的规则和用户的纠正用 `bot_rule_remember` 写进 `SOUL.md`；只当背景的事实和偏好用 `bot_memory_remember` 记入索引，长内容用 topic 分开保存。

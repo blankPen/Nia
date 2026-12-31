@@ -126,17 +126,67 @@ async fn a_background_task_runs_outside_tickets_and_reports_back() {
         "{listed}"
     );
 
-    // The home chat is woken with a short notice pointing at the full result.
+    // A short notice is added to the home chat without starting a new turn.
     let mut notified = false;
     for _ in 0..120 {
-        if let Some(request) = core.sessions.last_request(&home)
-            && request.prompt.contains("[后台任务回报] bg-1 · 查协议")
-        {
-            assert!(request.prompt.contains("bot_task_get bg-1"), "{}", request.prompt);
+        let entries = core.doc_host.open(&home).unwrap().doc().read_entries_shared().unwrap();
+        if entries.iter().any(|entry| entry.id == format!("bot-task-result-{bot_id}-{task_id}")) {
             notified = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(notified, "the home chat was never told about the finished task");
+    assert!(!core.sessions.last_request(&home).is_some_and(|request| request.prompt.contains("[后台任务回报]")));
+}
+
+#[tokio::test]
+async fn terminal_task_notices_resume_after_restart_without_duplicate_chat_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open(dir.path());
+    let person = memory_client(core.rpc_service());
+    let bot: Value = person.call("CreateBot", json!({
+        "name": "Researcher", "soul": "Reports research.", "harness": "mock",
+    })).await.unwrap();
+    let bot_id = bot["id"].as_str().unwrap();
+    let home = bot["homeChatId"].as_str().unwrap();
+    core.shutdown().await;
+
+    let store = core.bot.store();
+    let make_task = |title: &str| store.create_task(&nia_bot::NewBotTask {
+        bot_id: bot_id.to_owned(), title: title.into(), prompt: "读资料".into(),
+        request: "查一下资料".into(), project: None, space_id: None,
+        cwd: dir.path().to_string_lossy().into_owned(), chat_id: uuid::Uuid::new_v4().to_string(),
+    }).unwrap();
+    let missing = make_task("尚未通知");
+    let recorded = make_task("已有通知");
+    for task in [&missing, &recorded] {
+        store.finish_task(&task.id, nia_proto::bot::BotTaskStatus::Done, Some("已有研究结果"), None).unwrap();
+    }
+    assert_eq!(store.due_task_notices().unwrap().len(), 2);
+    let missing_id = format!("bot-task-result-{bot_id}-{}", missing.id);
+    let recorded_id = format!("bot-task-result-{bot_id}-{}", recorded.id);
+    core.doc_host.open(home).unwrap().doc().push_message(&nia_doc::SessionMessageEntry {
+        id: recorded_id.clone(), role: nia_doc::MessageRole::Assistant,
+        parts: vec![nia_doc::MessagePart::Text { id: "text".into(), text: "已有研究结果".into() }],
+        created_at: chrono::Utc::now().timestamp_millis(), device_id: core.device_id.clone(),
+        status: Some(nia_doc::MessageStatus::Complete), continuation_of: None, duration_ms: None,
+    }).unwrap();
+    core.doc_host.flush_all();
+    drop(person);
+    drop(core);
+
+    let restarted = open(dir.path());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !restarted.bot.store().due_task_notices().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the supervisor flushes remaining notices");
+    let handle = restarted.doc_host.open(home).unwrap();
+    let entries = handle.doc().read_entries_shared().unwrap();
+    for id in [missing_id, recorded_id] {
+        assert_eq!(entries.iter().filter(|entry| entry.id == id).count(), 1);
+    }
+    assert!(restarted.sessions.last_request(home).is_none());
+    restarted.shutdown().await;
 }

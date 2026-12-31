@@ -463,6 +463,7 @@ impl Repos {
         }
         cmd.args(args);
         cmd.stdin(std::process::Stdio::null());
+        cmd.kill_on_drop(true);
         let output = cmd.output().await.map_err(|e| {
             EngineError::Other(format!("git {args:?} in {cwd:?} failed to start: {e}"))
         })?;
@@ -671,6 +672,49 @@ impl Repos {
         self.git(&["fetch", "--all", "--quiet"], Some(repo_path))
             .await
             .map(drop)
+    }
+
+    pub(crate) async fn bot_worktree_base(
+        &self, repo_path: &Path, branch: &str,
+    ) -> Result<String, EngineError> {
+        let local_ref = format!("refs/heads/{branch}");
+        self.git(&["check-ref-format", &local_ref], Some(repo_path)).await?;
+        let remote = self.git_probe(
+            &["config", "--get", &format!("branch.{branch}.remote")],
+            Some(repo_path),
+        ).await?;
+        let remote = match remote.as_deref() {
+            Some(".") => None,
+            Some(remote) if !remote.is_empty() => Some(remote),
+            _ if self.git_probe(&["config", "--get", "remote.origin.url"], Some(repo_path))
+                .await?.is_some() => Some("origin"),
+            _ => None,
+        };
+        let reference = if let Some(remote) = remote {
+            let source = self.git_probe(
+                &["config", "--get", &format!("branch.{branch}.merge")],
+                Some(repo_path),
+            ).await?.unwrap_or(local_ref);
+            let remote_branch = source.strip_prefix("refs/heads/")
+                .ok_or_else(|| EngineError::Other(format!("不支持的远端基分支：{source}")))?;
+            self.git(&["check-ref-format", &source], Some(repo_path)).await?;
+            let tracking = format!("refs/remotes/{remote}/{remote_branch}");
+            self.git(&["check-ref-format", &tracking], Some(repo_path)).await?;
+            let refspec = format!("+{source}:{tracking}");
+            tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                self.git(
+                    &["-c", "credential.interactive=never", "fetch", "--no-tags",
+                      "--no-recurse-submodules", "--no-write-fetch-head", "--", remote, &refspec],
+                    Some(repo_path),
+                ),
+            ).await.map_err(|_| EngineError::Other(format!("刷新基分支 {remote}/{remote_branch} 超时，未从旧代码开工")))?
+                .map_err(|error| EngineError::Other(format!("刷新基分支 {remote}/{remote_branch} 失败：{error}")))?;
+            tracking
+        } else {
+            local_ref
+        };
+        self.git(&["rev-parse", "--verify", &format!("{reference}^{{commit}}")], Some(repo_path)).await
     }
 
     /// Canonical identity shared by every chat operating in this exact worktree:

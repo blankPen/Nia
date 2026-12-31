@@ -270,6 +270,31 @@ end }
 ui.command { id = "side_attach_passage", title = "A passage attached to it", run = function()
 	require("@app/screens/chat/shared").attach_quote({ text = "the whole passage", who = "Reply" }, "side-a")
 end }
+-- A passage selected in the lane in front (the offscreen audit has no
+-- pointer to drag one): the bar offering Quote and Mark, or the mark's
+-- bubble. `test_lane_row` names its row, `test_lane_text` its words.
+local lane_demo_seq = ui.state("test_lane_demo_seq", 0)
+local lane_demo_row = ui.state("test_lane_row", "side-a-m")
+local lane_demo_text = ui.state("test_lane_text", "This is side-a")
+local lane_demo_mode = ui.state("test_lane_mode", "bar")
+local lane_demo_draft = ui.state("test_lane_draft", "")
+ui.command { id = "lane_select", title = "Select words in the lane", run = function()
+	lane_demo_seq:set(lane_demo_seq:peek() + 1)
+	local mode = lane_demo_mode:peek()
+	ui.shared("transcript.selection_demo", nil):set {
+		seq = lane_demo_seq:peek(),
+		mode = mode,
+		row = lane_demo_row:peek(),
+		inset = 12,
+		h = 20,
+		right = 60,
+		text = lane_demo_text:peek(),
+		draft = if mode == "bubble" then lane_demo_draft:peek() else nil,
+	}
+end }
+ui.command { id = "lane_unselect", title = "Clear the lane's selection", run = function()
+	ui.shared("transcript.selection_demo", nil):set(nil)
+end }
 ui.command { id = "side_edit_lost", title = "Its edit let go", run = function()
 	side_says({ queue = { { id = "q1", text = "Queued words" } } })
 end }
@@ -413,6 +438,12 @@ ui.command { id = "panel_home", title = "Panel home", run = function()
 end }
 ui.command { id = "panel_back", title = "Back to the tab", run = function()
 	panel_state.activate("chat:chat-1", was_active)
+end }
+-- A Bot ticket's worker tab (the panel shows it as a side chat's lane tab,
+-- screens/panel/init's `worker_lane`), for the chat `test_worker_chat`.
+local worker_chat = ui.state("test_worker_chat", "side-a")
+ui.command { id = "open_worker", title = "Open a worker tab", run = function()
+	panel_state.open("chat:chat-1", "worker", { chat = worker_chat:peek(), title = "NIA-7 · Fix the flaky test" })
 end }
 ui.command { id = "fork_fails", title = "Forks fail", run = function()
 	fork_fails:set(true)
