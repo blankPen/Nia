@@ -4976,8 +4976,9 @@ mod tests {
         assert!(desk.has(BOT_REQUEST_GET));
         assert!(desk.has(BOT_REQUEST_PLAN));
         assert!(desk.has(BOT_REQUEST_MATERIALIZE));
-        assert_eq!(desk.list_for_mcp(false).await.len(), 17);
-        assert_eq!(desk.list_for_mcp(true).await.len(), 17);
+        assert!(desk.has(BOT_ASK_QUESTION));
+        assert_eq!(desk.list_for_mcp(false).await.len(), 18);
+        assert_eq!(desk.list_for_mcp(true).await.len(), 18);
         for name in [
             "create_chat",
             "list_chats",
