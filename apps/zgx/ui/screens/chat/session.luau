@@ -31,6 +31,7 @@ local Find = require("@app/screens/chat/find")
 local boundary = require("@app/screens/shell/boundary")
 local BotMessages = require("@app/screens/chat/bot_messages")
 local BotTickets = require("@app/screens/chat/bot_tickets")
+local BotQuestion = require("@app/screens/chat/bot_question")
 local open_worker = require("@app/screens/bots/open_worker")
 
 -- The pictures replies show, read from the open chat's folder on its device.
@@ -320,6 +321,36 @@ local function Session(id: Id?): Node
 	-- list removes worker reports, tool rows and system seams before the
 	-- transcript virtualizer sees it.
 	local visible_messages = BotMessages.for_session(store.messages, which)
+	-- Picking an option (or typing a custom answer) on a Bot's question card
+	-- sends it as the person's next message: the same `chat.send` the
+	-- composer uses, shown at once as their own row. The card's state is
+	-- derived from that message, so the click is an ordinary user reply —
+	-- nothing else (no side channel the Bot could author) can answer it.
+	local function answer_question(text: string)
+		local s = which()
+		if not s then
+			return
+		end
+		local mid = store.new_id()
+		local list = table.clone(store.messages:peek())
+		table.insert(list, { id = mid, role = "user", text = text, waiting = "sending" })
+		store.messages:set(list)
+		store.send({ session = s, text = text, message_id = mid } :: any):after(function() end, function()
+			-- Not delivered: take the optimistic reply back, so the card
+			-- returns to waiting instead of claiming an answer that never
+			-- reached the Bot.
+			local shown = store.messages:peek()
+			local kept = {}
+			for _, message in shown do
+				if message.id ~= mid then
+					table.insert(kept, message)
+				end
+			end
+			if #kept ~= #shown then
+				store.messages:set(kept)
+			end
+		end)
+	end
 	-- Files carried over the page (the transcript, under the composer)
 	-- attach to the composer, as a drop on it does.
 	local zone = shared.drop_zone("session")
@@ -506,6 +537,10 @@ local function Session(id: Id?): Node
 						-- row in the message stream (role "tickets").
 						tickets = function(): Node
 							return BotTickets.row(which)
+						end,
+						-- The Bot's interactive question cards (role "question").
+						question_row = function(m: any): Node
+							return BotQuestion.row(m, answer_question)
 						end,
 					},
 					Find.Bar(),

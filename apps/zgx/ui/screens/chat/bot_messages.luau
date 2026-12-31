@@ -47,8 +47,157 @@ local HIDDEN_KINDS = {
 	internal = true,
 }
 
+local QUESTION_PREFIX = "[提问]"
+local QUESTION_MARKER = "<!--nia-question:"
+local QUESTION_CUSTOM_PREFIX = "其他："
+
 local function trim(text: string): string
 	return (string.gsub(text, "^%s*(.-)%s*$", "%1"))
+end
+
+-- A Bot's question to the person (`[提问] … <!--nia-question:{json}-->`),
+-- written by `bot_ask_question` into the chat document. The JSON payload is
+-- the structured AskQuestion (question, options, multiSelect, allowCustom).
+local function parse_question(text: any): any?
+	if type(text) ~= "string" then
+		return nil
+	end
+	local flat = string.gsub(text, "^%s+", "")
+	if string.sub(flat, 1, #QUESTION_PREFIX) ~= QUESTION_PREFIX then
+		return nil
+	end
+	local at = string.find(flat, QUESTION_MARKER, 1, true)
+	if not at then
+		return nil
+	end
+	local from = at + #QUESTION_MARKER
+	local stop = string.find(flat, "-->", from, true)
+	if not stop then
+		return nil
+	end
+	local raw = string.sub(flat, from, stop - 1)
+	local ok, decoded = pcall(ui.json.decode, raw)
+	if not ok or type(decoded) ~= "table" then
+		return nil
+	end
+	if type(decoded.question) ~= "string" or type(decoded.options) ~= "table" or #decoded.options == 0 then
+		return nil
+	end
+	return decoded
+end
+
+local function split_parts(text: string): { string }
+	local parts = {}
+	for part in string.gmatch(text, "[^、]+") do
+		table.insert(parts, trim(part))
+	end
+	return parts
+end
+
+local function custom_part(part: string): string?
+	local head = string.sub(part, 1, #QUESTION_CUSTOM_PREFIX)
+	if head == QUESTION_CUSTOM_PREFIX then
+		return trim(string.sub(part, #QUESTION_CUSTOM_PREFIX + 1))
+	end
+	-- A colon typed as ASCII still means the same.
+	local alt = string.sub(part, 1, #"其他:")
+	if alt == "其他:" then
+		return trim(string.sub(part, #"其他:" + 1))
+	end
+	return nil
+end
+
+-- How a person's message reads as an answer to this question, or nil when
+-- it is not one of its answers:
+--   "Merge PR"            an option's label
+--   "A、B"                several labels (multi-select), in any order
+--   "其他：…" / "A、其他：…" a typed answer, when the question allowed one
+local function match_answer(text: string, q: any): any?
+	local options = q.options or {}
+	local exact = nil
+	for _, o in options do
+		if text == o.label then
+			exact = o
+		end
+	end
+	if exact then
+		return { option_ids = { exact.id }, custom = nil }
+	end
+	local parts = split_parts(text)
+	if #parts == 0 then
+		return nil
+	end
+	local ids = {}
+	local custom = nil
+	for _, p in parts do
+		local own = custom_part(p)
+		if own ~= nil then
+			if own == "" or custom ~= nil then
+				return nil
+			end
+			custom = own
+		else
+			local hit = nil
+			for _, o in options do
+				if o.label == p then
+					hit = o
+				end
+			end
+			if not hit then
+				return nil
+			end
+			table.insert(ids, hit.id)
+		end
+	end
+	if custom ~= nil and q.allowCustom ~= true then
+		return nil
+	end
+	if #ids == 0 and custom == nil then
+		return nil
+	end
+	if #ids > 1 and q.multiSelect ~= true then
+		return nil
+	end
+	return { option_ids = ids, custom = custom }
+end
+
+-- The terminal state of a question row, projected from what follows it:
+-- the first message the person sent after it answers it (selected), or a
+-- newer question / any other reply closes it (expired); nothing after it
+-- yet leaves it waiting.
+local function answer_of(rows: { any }, at: number, q: any): any
+	local next_question = nil
+	for j = at + 1, #rows do
+		if rows[j].role == "question" then
+			next_question = j
+			break
+		end
+	end
+	local reply = nil
+	local limit = if next_question then next_question - 1 else #rows
+	for j = at + 1, limit do
+		if rows[j].role == "user" then
+			reply = rows[j]
+			break
+		end
+	end
+	if not reply then
+		if next_question then
+			return { status = "expired", reason = "superseded", option_ids = {} }
+		end
+		return { status = "active", option_ids = {} }
+	end
+	local text = trim(reply.text or "")
+	local matched = match_answer(text, q)
+	if matched then
+		return {
+			status = "selected",
+			option_ids = matched.option_ids,
+			custom = matched.custom,
+			text = text,
+		}
+	end
+	return { status = "expired", reason = "typed", option_ids = {}, text = text }
 end
 
 local function parse_notice(text: any): any?
@@ -199,6 +348,14 @@ local function copy_without_worker_parts(message: any): any?
 	then
 		return nil
 	end
+	-- Only the engine's own assistant notice asks; words a person typed can
+	-- never impersonate a card by pasting the marker.
+	if message.role == "assistant" then
+		local question = parse_question(message.text)
+		if question then
+			return { id = message.id, role = "question", text = "", question = question }
+		end
+	end
 	local notice = parse_notice(message.text)
 	if notice then
 		if HIDDEN_KINDS[notice.kind] then
@@ -267,6 +424,19 @@ function M.for_session(source: any, chat_id: () -> string?): any
 			local shown = copy_without_worker_parts(message)
 			if shown then
 				table.insert(out, shown)
+			end
+		end
+		-- A question's terminal state is derived from the person's next
+		-- message in the same conversation: no second ledger, the chat
+		-- document stays the only record (persisted, synced, reloadable).
+		for i, row in out do
+			if row.role == "question" then
+				row.answer = answer_of(out, i, row.question)
+				-- The row's key carries its state: the transcript's list
+				-- reuses a row's node by id, so a question that moves from
+				-- waiting to answered (or closed) must read as a new row.
+				row.source_id = row.id
+				row.id = `{row.id}#{row.answer.status}`
 			end
 		end
 		-- The ticket strip is the message stream's last row (the transcript
