@@ -3863,19 +3863,30 @@ impl RpcService for EngineRpc {
                     .get("enabled")
                     .and_then(serde_json::Value::as_bool)
                     .ok_or_else(|| RpcError::BadParams("enabled must be a boolean".into()))?;
-                let settings = crate::feedback::FeedbackSettings { enabled };
-                crate::feedback::save_settings(self.repos.data_dir(), &settings)
-                    .map_err(|err| RpcError::Failed(format!("couldn't save feedback settings: {err}")))?;
+                let scan_interval_secs = params
+                    .get("scanIntervalSecs")
+                    .and_then(serde_json::Value::as_u64);
+                let settings = crate::feedback::update_settings(
+                    self.repos.data_dir(),
+                    Some(enabled),
+                    scan_interval_secs,
+                )
+                .map_err(|err| RpcError::Failed(format!("couldn't save feedback settings: {err}")))?;
                 crate::activity::info(
                     "user",
                     "feedback.toggled",
                     if enabled { "开启反馈错误日志" } else { "关闭反馈错误日志" },
                 )
                 .actor("settings")
-                .data(serde_json::json!({ "enabled": enabled }))
+                .data(serde_json::json!({
+                    "enabled": enabled,
+                    "scanIntervalSecs": settings.scan_interval_secs,
+                }))
                 .emit();
                 if enabled {
                     crate::feedback::on_enabled(self.repos.data_dir());
+                } else {
+                    crate::feedback::notify_runtime(self.repos.data_dir());
                 }
                 return RpcReply::value(&crate::feedback::status(self.repos.data_dir()));
             }

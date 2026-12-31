@@ -47,7 +47,10 @@ const SKILL_SOURCE: &str = include_str!("feedback_skill/SKILL.md");
 /// How far back the first log scan looks when there is no scan state yet.
 const INITIAL_LOOKBACK: Duration = Duration::from_secs(24 * 60 * 60);
 /// Default interval between background log scans.
-const DEFAULT_SCAN_INTERVAL: Duration = Duration::from_secs(30 * 60);
+const DEFAULT_SCAN_INTERVAL_SECS: u64 = 30 * 60;
+/// The persisted scan interval can be tuned, within sane bounds.
+const MIN_SCAN_INTERVAL_SECS: u64 = 1;
+const MAX_SCAN_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
 /// Re-read a small tail of the log so events written right at the cursor are
 /// not missed; the fingerprint `seen` map removes the repeat.
 const SCAN_OVERLAP_MS: i64 = 2_000;
@@ -70,11 +73,30 @@ pub const SOURCE_AUTO: &str = "auto";
 pub const SOURCE_MANUAL: &str = "manual";
 static PENDING_WRITE: Mutex<()> = Mutex::new(());
 
-/// The persisted switch.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// The persisted switch and scan cadence.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FeedbackSettings {
     pub enabled: bool,
+    /// How often the background scanner reads the activity log, in seconds.
+    pub scan_interval_secs: u64,
+}
+
+impl Default for FeedbackSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scan_interval_secs: DEFAULT_SCAN_INTERVAL_SECS,
+        }
+    }
+}
+
+fn normalize_scan_interval_secs(secs: u64) -> u64 {
+    if secs == 0 {
+        DEFAULT_SCAN_INTERVAL_SECS
+    } else {
+        secs.clamp(MIN_SCAN_INTERVAL_SECS, MAX_SCAN_INTERVAL_SECS)
+    }
 }
 
 /// One scrubbed error report kept until the background agent submits it.
@@ -167,12 +189,17 @@ fn save_scan_state(data_dir: &Path, state: &ScanState) {
     }
 }
 
-fn scan_interval() -> Duration {
+/// The effective scan interval: `FEEDBACK_SCAN_INTERVAL_SECS` overrides the
+/// persisted setting when set.
+fn scan_interval(data_dir: &Path) -> Duration {
     nia_env::var("FEEDBACK_SCAN_INTERVAL_SECS")
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|secs| *secs > 0)
         .map(Duration::from_secs)
-        .unwrap_or(DEFAULT_SCAN_INTERVAL)
+        .unwrap_or_else(|| {
+            let secs = normalize_scan_interval_secs(load_settings(data_dir).scan_interval_secs);
+            Duration::from_secs(secs)
+        })
 }
 
 fn settings_path(data_dir: &Path) -> PathBuf {
@@ -189,10 +216,12 @@ fn chats_path(data_dir: &Path) -> PathBuf {
 
 /// Load the switch (default off).
 pub fn load_settings(data_dir: &Path) -> FeedbackSettings {
-    std::fs::read(settings_path(data_dir))
+    let mut settings: FeedbackSettings = std::fs::read(settings_path(data_dir))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    settings.scan_interval_secs = normalize_scan_interval_secs(settings.scan_interval_secs);
+    settings
 }
 
 /// Persist the switch.
@@ -200,6 +229,24 @@ pub fn save_settings(data_dir: &Path, settings: &FeedbackSettings) -> std::io::R
     let path = settings_path(data_dir);
     let body = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
     crate::private_file::write_private_atomic(&path, &body).map_err(std::io::Error::other)
+}
+
+/// Update the persisted settings, keeping whichever field is `None` and
+/// clamping the scan interval to a sane range.
+pub fn update_settings(
+    data_dir: &Path,
+    enabled: Option<bool>,
+    scan_interval_secs: Option<u64>,
+) -> std::io::Result<FeedbackSettings> {
+    let mut settings = load_settings(data_dir);
+    if let Some(enabled) = enabled {
+        settings.enabled = enabled;
+    }
+    if let Some(secs) = scan_interval_secs {
+        settings.scan_interval_secs = normalize_scan_interval_secs(secs);
+    }
+    save_settings(data_dir, &settings)?;
+    Ok(settings)
 }
 
 /// The configured feedback repo, or `None` when an explicit override is
@@ -335,7 +382,7 @@ pub fn status(data_dir: &Path) -> FeedbackStatus {
         repo: feedback_repo(),
         pending: reports.len(),
         pending_reports: reports,
-        scan_interval_secs: scan_interval().as_secs(),
+        scan_interval_secs: scan_interval(data_dir).as_secs(),
         last_scan_at: scan.last_scan_at,
         last_scan_found: scan.last_found,
     }
@@ -492,7 +539,7 @@ pub fn is_feedback_chat(chat: Option<&str>) -> bool {
     read_feedback_chats(data_dir).iter().any(|id| id == chat)
 }
 
-fn notify_runtime(data_dir: &Path) {
+pub(crate) fn notify_runtime(data_dir: &Path) {
     let runtime = runtimes()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -861,7 +908,7 @@ async fn controller(weak: Weak<FeedbackRuntime>, cancel: CancellationToken) {
             let dir = runtime.data_dir.clone();
             let now = activity::now_ms();
             let outcome = tokio::task::spawn_blocking(move || scan_logs(&dir, now)).await;
-            next_scan = tokio::time::Instant::now() + scan_interval();
+            next_scan = tokio::time::Instant::now() + scan_interval(&runtime.data_dir);
             if let Ok(outcome) = outcome
                 && outcome.found > 0
                 && !cancel.is_cancelled()
@@ -874,7 +921,15 @@ async fn controller(weak: Weak<FeedbackRuntime>, cancel: CancellationToken) {
         }
         tokio::select! {
             _ = cancel.cancelled() => break,
-            _ = runtime.notify.notified() => {}
+            _ = runtime.notify.notified() => {
+                if load_settings(&runtime.data_dir).enabled {
+                    // Pick up a changed scan interval without waiting out the
+                    // old cadence.
+                    next_scan = next_scan.min(
+                        tokio::time::Instant::now() + scan_interval(&runtime.data_dir),
+                    );
+                }
+            }
             _ = tokio::time::sleep_until(next_scan), if enabled => {}
         }
     }
@@ -1895,7 +1950,7 @@ mod tests {
     fn settings_round_trip_default_off() {
         let dir = std::env::temp_dir().join(format!("nia-feedback-test-{}", uuid::Uuid::new_v4()));
         assert!(!load_settings(&dir).enabled);
-        save_settings(&dir, &FeedbackSettings { enabled: true }).unwrap();
+        save_settings(&dir, &FeedbackSettings { enabled: true, ..Default::default() }).unwrap();
         assert!(load_settings(&dir).enabled);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2286,7 +2341,7 @@ mod tests {
             Arc::new(|| Some(PathBuf::from("/opt/homebrew/bin/gh"))),
         );
         core.sessions.set_ipc_port(1);
-        save_settings(dir.path(), &FeedbackSettings { enabled: true }).unwrap();
+        save_settings(dir.path(), &FeedbackSettings { enabled: true, ..Default::default() }).unwrap();
         let event = sample_event();
         let report = build_report(&event, std::slice::from_ref(&event));
         push_pending(dir.path(), report.clone(), None);
@@ -2590,4 +2645,25 @@ mod tests {
         assert_eq!(picked.id, manual_id);
         assert_eq!(picked.source, SOURCE_MANUAL);
     }
+
+    #[test]
+    fn scan_interval_is_configurable_and_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_settings(dir.path()).scan_interval_secs, 30 * 60);
+        let updated = update_settings(dir.path(), Some(true), Some(3600)).unwrap();
+        assert!(updated.enabled);
+        assert_eq!(updated.scan_interval_secs, 3600);
+        assert_eq!(status(dir.path()).scan_interval_secs, 3600);
+
+        // `None` keeps the switch and a zero interval falls back to default.
+        let kept = update_settings(dir.path(), None, Some(0)).unwrap();
+        assert!(kept.enabled);
+        assert_eq!(kept.scan_interval_secs, 30 * 60);
+        // Out-of-range values are clamped.
+        assert_eq!(
+            update_settings(dir.path(), None, Some(u64::MAX)).unwrap().scan_interval_secs,
+            MAX_SCAN_INTERVAL_SECS
+        );
+    }
+
 }

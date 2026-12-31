@@ -250,9 +250,9 @@ async fn serve(
                     )
                     .await;
                 };
-                let settings = crate::feedback::FeedbackSettings { enabled };
-                match crate::feedback::save_settings(data_dir, &settings) {
-                    Ok(()) => {
+                let scan_interval_secs = value.get("scanIntervalSecs").and_then(Value::as_u64);
+                match crate::feedback::update_settings(data_dir, Some(enabled), scan_interval_secs) {
+                    Ok(settings) => {
                         activity::info(
                             "user",
                             "feedback.toggled",
@@ -263,10 +263,15 @@ async fn serve(
                             },
                         )
                         .actor("viewer")
-                        .data(json!({ "enabled": enabled }))
+                        .data(json!({
+                            "enabled": enabled,
+                            "scanIntervalSecs": settings.scan_interval_secs,
+                        }))
                         .emit();
                         if enabled {
                             crate::feedback::on_enabled(data_dir);
+                        } else {
+                            crate::feedback::notify_runtime(data_dir);
                         }
                         let body = serde_json::to_vec(&crate::feedback::status(data_dir))
                             .unwrap_or_default();
