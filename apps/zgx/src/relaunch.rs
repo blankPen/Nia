@@ -111,6 +111,19 @@ pub fn after_quit() {
     if !ASKED.load(Ordering::SeqCst) {
         return;
     }
+    spawn_replacement();
+}
+
+/// Start a fresh launch of this app now and let this process exit: used
+/// right after the bundle on disk was replaced under a running app (the
+/// local-signing migration in `main`), before any window or engine exists.
+/// The new process waits for this pid to be gone ([`PREDECESSOR`]).
+pub fn respawn() {
+    ASKED.store(true, Ordering::SeqCst);
+    spawn_replacement();
+}
+
+fn spawn_replacement() {
     let Some(launch) = LAUNCH.get() else {
         eprintln!("nia-zgx: relaunch: this launch wasn't remembered");
         return;
