@@ -1312,9 +1312,272 @@ pub struct InboxItem {
     pub updated_at: DateTime<Utc>,
 }
 
+/// When a scheduled task runs, in this device's local time.
+///
+/// The two shapes cover what people actually ask for without a cron parser:
+/// "every N minutes/hours" and "at HH:MM on these days". The engine computes
+/// the next run from the spec every time, so an edited task can never keep a
+/// stale slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ScheduleSpec {
+    /// Every N minutes (1 minute to 7 days).
+    #[serde(rename_all = "camelCase")]
+    Interval { every_minutes: u32 },
+    /// At a local clock time (`"HH:MM"`). `days` are 0 = Monday … 6 = Sunday;
+    /// empty means every day.
+    #[serde(rename_all = "camelCase")]
+    Daily {
+        time: String,
+        #[serde(default)]
+        days: Vec<u8>,
+    },
+}
+
+/// The shortest interval accepted: one minute (cron's granularity).
+pub const MIN_SCHEDULE_INTERVAL_MINUTES: u32 = 1;
+/// The longest interval accepted: seven days.
+pub const MAX_SCHEDULE_INTERVAL_MINUTES: u32 = 7 * 24 * 60;
+
+fn parse_clock_time(value: &str) -> Option<(u32, u32)> {
+    let (hour, minute) = value.trim().split_once(':')?;
+    if hour.is_empty() || hour.len() > 2 || minute.len() != 2 {
+        return None;
+    }
+    if !hour.bytes().all(|b| b.is_ascii_digit()) || !minute.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hour: u32 = hour.parse().ok()?;
+    let minute: u32 = minute.parse().ok()?;
+    (hour < 24 && minute < 60).then_some((hour, minute))
+}
+
+impl ScheduleSpec {
+    /// Whether the spec is well-formed; the message is shown to the person.
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            ScheduleSpec::Interval { every_minutes } => {
+                if !(MIN_SCHEDULE_INTERVAL_MINUTES..=MAX_SCHEDULE_INTERVAL_MINUTES)
+                    .contains(every_minutes)
+                {
+                    return Err(format!(
+                        "间隔需在 {MIN_SCHEDULE_INTERVAL_MINUTES} 分钟到 {} 天之间",
+                        MAX_SCHEDULE_INTERVAL_MINUTES / (24 * 60)
+                    ));
+                }
+                Ok(())
+            }
+            ScheduleSpec::Daily { time, days } => {
+                if parse_clock_time(time).is_none() {
+                    return Err(format!("时间格式应为 HH:MM，收到 {time:?}"));
+                }
+                if days.iter().any(|day| *day > 6) {
+                    return Err("星期只能是 0（周一）到 6（周日）".into());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The first run strictly after `from`.
+    ///
+    /// Intervals count elapsed time from `from` (so DST changes don't shift
+    /// them); daily runs resolve a local wall-clock time afresh each day (so
+    /// a repeated fall-back hour is never picked twice).
+    pub fn next_after(&self, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        match self {
+            ScheduleSpec::Interval { every_minutes } => {
+                let minutes = (*every_minutes).clamp(
+                    MIN_SCHEDULE_INTERVAL_MINUTES,
+                    MAX_SCHEDULE_INTERVAL_MINUTES,
+                );
+                Some(from + chrono::Duration::minutes(i64::from(minutes)))
+            }
+            ScheduleSpec::Daily { time, days } => {
+                use chrono::{Local, TimeZone};
+                let (hour, minute) = parse_clock_time(time)?;
+                let local_from = from.with_timezone(&Local);
+                for offset in 0..=8 {
+                    let date = (local_from + chrono::Duration::days(offset)).date_naive();
+                    if !days.is_empty() {
+                        use chrono::Datelike;
+                        let weekday = date.weekday().num_days_from_monday() as u8;
+                        if !days.contains(&weekday) {
+                            continue;
+                        }
+                    }
+                    let naive = date.and_hms_opt(hour, minute, 0)?;
+                    let Some(candidate) = Local.from_local_datetime(&naive).earliest() else {
+                        continue;
+                    };
+                    let candidate = candidate.with_timezone(&Utc);
+                    if candidate > from {
+                        return Some(candidate);
+                    }
+                }
+                None
+            }
+        }
+    }
+}
+
+/// The status of one scheduled task run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduledRunStatus {
+    Running,
+    Ok,
+    Failed,
+    Cancelled,
+}
+
+impl ScheduledRunStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ScheduledRunStatus::Running => "running",
+            ScheduledRunStatus::Ok => "ok",
+            ScheduledRunStatus::Failed => "failed",
+            ScheduledRunStatus::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_str_lossy(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(ScheduledRunStatus::Running),
+            "ok" => Some(ScheduledRunStatus::Ok),
+            "failed" => Some(ScheduledRunStatus::Failed),
+            "cancelled" => Some(ScheduledRunStatus::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub fn is_running(self) -> bool {
+        self == ScheduledRunStatus::Running
+    }
+}
+
+/// A user-defined scheduled task: a natural-language instruction run by an
+/// agent on a schedule, optionally bound to one project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTask {
+    pub id: String,
+    pub name: String,
+    /// The instruction the agent receives; plain natural language.
+    #[serde(default)]
+    pub prompt: String,
+    /// The project (Nia Space) the runs work in. `None` runs without a project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_space_id: Option<String>,
+    /// Snapshot of the project's display name and folder when last saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
+    pub schedule: ScheduleSpec,
+    pub enabled: bool,
+    /// When the next scheduled run is due; `None` while disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run_at: Option<DateTime<Utc>>,
+    /// The most recent run's start, status and result excerpt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_status: Option<ScheduledRunStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_summary: Option<String>,
+    #[serde(default)]
+    pub run_count: u32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One execution of a scheduled task, kept in history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTaskRun {
+    pub id: String,
+    pub task_id: String,
+    /// `"schedule"` for a due run, `"manual"` for "run now".
+    pub trigger: String,
+    pub status: ScheduledRunStatus,
+    /// The dedicated agent chat the run executed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// The slot the run was due for (scheduled runs only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<DateTime<Utc>>,
+    /// The agent's final answer, once it finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Why it failed, if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub started_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schedule_spec_serializes_as_tagged_camel_case() {
+        let interval = ScheduleSpec::Interval { every_minutes: 30 };
+        assert_eq!(
+            serde_json::to_value(&interval).unwrap(),
+            serde_json::json!({ "kind": "interval", "everyMinutes": 30 })
+        );
+        let daily: ScheduleSpec =
+            serde_json::from_str(r#"{"kind":"daily","time":"09:30","days":[0,2,4]}"#).unwrap();
+        assert_eq!(
+            daily,
+            ScheduleSpec::Daily { time: "09:30".into(), days: vec![0, 2, 4] }
+        );
+        assert!(interval.validate().is_ok());
+        assert!(daily.validate().is_ok());
+        assert!(ScheduleSpec::Interval { every_minutes: 0 }.validate().is_err());
+        assert!(ScheduleSpec::Daily { time: "25:00".into(), days: vec![] }.validate().is_err());
+        assert!(ScheduleSpec::Daily { time: "09:00".into(), days: vec![7] }.validate().is_err());
+    }
+
+    #[test]
+    fn interval_runs_count_elapsed_time() {
+        let from = DateTime::parse_from_rfc3339("2026-12-31T01:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let next = ScheduleSpec::Interval { every_minutes: 90 }.next_after(from).unwrap();
+        assert_eq!(next, from + chrono::Duration::minutes(90));
+    }
+
+    #[test]
+    fn daily_runs_resolve_the_next_local_wall_time() {
+        use chrono::{Datelike, Local, TimeZone};
+        let today = Local::now().date_naive();
+        let noon = Local
+            .from_local_datetime(&today.and_hms_opt(12, 0, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc);
+        let daily = ScheduleSpec::Daily { time: "13:15".into(), days: vec![] };
+        let next = daily.next_after(noon).unwrap();
+        let local = next.with_timezone(&Local);
+        assert_eq!(chrono::Timelike::hour(&local), 13);
+        assert_eq!(chrono::Timelike::minute(&local), 15);
+        assert!(next > noon);
+        // After 13:15 today, the next run is tomorrow's 13:15.
+        let later = daily.next_after(next).unwrap();
+        assert_eq!(chrono::Timelike::hour(&later.with_timezone(&Local)), 13);
+        assert!(later > next);
+        // A weekday list skips days not listed.
+        let tomorrow = (today + chrono::Duration::days(1))
+            .weekday()
+            .num_days_from_monday() as u8;
+        let only_tomorrow = ScheduleSpec::Daily { time: "13:15".into(), days: vec![tomorrow] };
+        let next = only_tomorrow.next_after(noon).unwrap();
+        assert_eq!(next.with_timezone(&Local).date_naive(), today + chrono::Duration::days(1));
+    }
 
     #[test]
     fn ticket_status_round_trips_through_its_wire_spelling() {

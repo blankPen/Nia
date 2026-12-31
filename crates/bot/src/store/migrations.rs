@@ -49,6 +49,8 @@ pub(super) fn prepare(conn: &Connection) -> Result<()> {
         }
     }
     transaction.commit()?;
+    // Additive tables (scheduled tasks) are created on every open.
+    super::scheduled::prepare(conn)?;
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
     Ok(())
 }
