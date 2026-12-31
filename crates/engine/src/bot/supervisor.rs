@@ -155,11 +155,19 @@ fn supervisor_snapshot(deps: &BotDeps) -> serde_json::Value {
         }
     }
     let due_outbox = store.due_outbox(Utc::now(), 64).map(|items| items.len()).unwrap_or(0);
+    // Verified tickets whose automatic retrying stopped and now wait for a
+    // person; surfaced in every patrol tick so they are never silently stuck.
+    let verified_awaiting_person = tickets
+        .iter()
+        .filter(|ticket| super::verified::awaiting_person(ticket))
+        .map(|ticket| ticket.id.clone())
+        .collect::<Vec<_>>();
     serde_json::json!({
         "tickets": tickets.iter().filter(|t| !t.status.is_closed()).count(),
         "running": running,
         "queued": queued,
         "waiting": waiting_for_person,
+        "verifiedAwaitingPerson": verified_awaiting_person,
         "dueOutbox": due_outbox,
         "owner": deps.bot.owner(),
     })
