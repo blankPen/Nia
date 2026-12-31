@@ -291,20 +291,33 @@ pub fn create_ticket(
     {
         return Err("核验 PR 的工单需要独立工作树和明确验收条件。".into());
     }
-    let receipt = if let Some(event_id) = params.event_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
-        let ticket = store
-            .create_ticket_with_trigger(event_id, &new)
-            .map_err(|error| error.to_string())?;
-        TicketReceipt { ticket, reused: false }
+    let stored = if let Some(event_id) = params.event_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+        store
+            .create_ticket_with_trigger_and_claim(
+                event_id,
+                &new,
+                deps.bot.owner(),
+                crate::bot::lease::LEASE,
+            )
+            .map_err(|error| error.to_string())?
     } else if actor.message_id.trim().is_empty() {
-        let ticket = store.create_ticket(&new).map_err(|error| error.to_string())?;
-        TicketReceipt { ticket, reused: false }
+        store
+            .create_ticket_and_claim(&new, deps.bot.owner(), crate::bot::lease::LEASE)
+            .map_err(|error| error.to_string())?
     } else {
-        let receipt = store
-            .create_ticket_for_turn(&actor.source, &actor.message_id, &quote, &new)
-            .map_err(|error| error.to_string())?;
-        TicketReceipt { ticket: receipt.ticket, reused: receipt.reused }
+        store
+            .create_ticket_for_turn_and_claim(
+                &actor.source,
+                &actor.message_id,
+                &quote,
+                &new,
+                deps.bot.owner(),
+                crate::bot::lease::LEASE,
+            )
+            .map_err(|error| error.to_string())?
     };
+    let direct = stored.lease;
+    let receipt = TicketReceipt { ticket: stored.ticket, reused: stored.reused };
     bind_channel_topic(store, &bot.id, actor, &receipt.ticket.id)?;
     if !receipt.reused && !actor.is_owner() {
         // 底线：新工单必须能追溯回本轮用户消息（及接收记录 requestId）。
@@ -338,7 +351,19 @@ pub fn create_ticket(
         .emit();
     if !receipt.reused {
         deps.bot.notify();
-        if !bot.paused {
+        if let Some(lease) = direct {
+            // 建单事务里已经占到了并发槽位：直接拿租约去搭 worker，
+            // 不经过 todo，也不等下一轮 scheduler。
+            let deps = deps.clone();
+            let dispatch_ticket = receipt.ticket.clone();
+            tokio::spawn(async move {
+                if let Err(error) =
+                    crate::bot::dispatch::dispatch_with_lease(&deps, dispatch_ticket, lease).await
+                {
+                    tracing::warn!(target: "nia::bot", %error, "direct dispatch failed");
+                }
+            });
+        } else if !bot.paused {
             let deps = deps.clone();
             tokio::spawn(async move {
                 crate::bot::scheduler::dispatch_queued(&deps).await;

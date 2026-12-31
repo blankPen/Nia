@@ -72,9 +72,41 @@ pub async fn dispatch_ticket_for(
     let started = std::time::Instant::now();
     let result = crate::activity::in_trace(
         trace.clone(),
-        dispatch_ticket_inner(deps, ticket_id, event_id),
+        dispatch_ticket_inner(deps, ticket_id, event_id, None),
     )
     .await;
+    log_dispatch_result(result, trace, ticket_id, event_id, started)
+}
+
+/// Build the worker for a ticket whose claim was already taken in the ledger.
+///
+/// Creating a ticket can claim it in the same transaction (when a slot is
+/// free), then call this directly with that lease instead of waiting for the
+/// scheduler to pick it up after a fruitless `todo` stopover.
+pub async fn dispatch_with_lease(
+    deps: &BotDeps,
+    ticket: Ticket,
+    lease: DispatchLease,
+) -> Result<DispatchOutcome, EngineError> {
+    let ticket_id = ticket.id.clone();
+    let event_id = lease.event_id.clone();
+    let trace = ticket_trace(deps.bot.store(), &ticket_id);
+    let started = std::time::Instant::now();
+    let result = crate::activity::in_trace(
+        trace.clone(),
+        dispatch_ticket_inner(deps, &ticket_id, &event_id, Some(lease)),
+    )
+    .await;
+    log_dispatch_result(result, trace, &ticket_id, &event_id, started)
+}
+
+fn log_dispatch_result(
+    result: Result<DispatchOutcome, EngineError>,
+    trace: String,
+    ticket_id: &str,
+    event_id: &str,
+    started: std::time::Instant,
+) -> Result<DispatchOutcome, EngineError> {
     let (event, decision) = match &result {
         Ok(DispatchOutcome::Started(_)) => return result,
         Ok(DispatchOutcome::Taken) => (
@@ -103,6 +135,7 @@ async fn dispatch_ticket_inner(
     deps: &BotDeps,
     ticket_id: &str,
     event_id: &str,
+    preclaimed: Option<DispatchLease>,
 ) -> Result<DispatchOutcome, EngineError> {
     let store = deps.bot.store();
     let mut ticket = store
@@ -119,13 +152,16 @@ async fn dispatch_ticket_inner(
     // Claim first. The ticket is `running` in the ledger before anything
     // exists in the world, so a crash from here on leaves a lease behind —
     // something recovery can act on — instead of a worker nobody owns.
-    let lease = match store.claim_ticket(ticket_id, event_id, deps.bot.owner(), lease::LEASE) {
-        Ok(Some(lease)) => lease,
-        Ok(None) => return Ok(DispatchOutcome::Taken),
-        Err(nia_bot::store::StoreError::DispatchAtCapacity) => {
-            return Ok(DispatchOutcome::Deferred);
-        }
-        Err(error) => return Err(EngineError::Other(error.to_string())),
+    let lease = match preclaimed {
+        Some(lease) => lease,
+        None => match store.claim_ticket(ticket_id, event_id, deps.bot.owner(), lease::LEASE) {
+            Ok(Some(lease)) => lease,
+            Ok(None) => return Ok(DispatchOutcome::Taken),
+            Err(nia_bot::store::StoreError::DispatchAtCapacity) => {
+                return Ok(DispatchOutcome::Deferred);
+            }
+            Err(error) => return Err(EngineError::Other(error.to_string())),
+        },
     };
     crate::activity::info("bot", "dispatch.claimed", "调度器已领取工单，准备执行器")
         .bot(&bot.id)
