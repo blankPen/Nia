@@ -40,6 +40,7 @@ local function open(): any
 				needKind = "input",
 				workerChatId = "b1",
 				pullRequest = "https://github.com/blankPen/Nia/pull/186",
+				pullRequestState = "open",
 			}),
 			ticket(7, "占位 PR 链接不该显示", "done", {
 				workerChatId = "z1",
@@ -233,8 +234,8 @@ test("an issue row shows its pull request and clicking it opens the link without
 	local app = open()
 	app:click('#panel-strip >> role:tab "Issues"')
 	app:frames(20)
-	expect(app:has('#bots-issue-tk-2 >> role:button "PR #186"')).to_be(true)
-	expect(app:has('#bots-issue-tk-1 >> role:button "PR #186"')).to_be(false)
+	expect(app:has('#bots-issue-tk-2 >> role:button "Pull request 186, open"')).to_be(true)
+	expect(app:has('#bots-issue-tk-1 >> role:button "Pull request 186, open"')).to_be(false)
 	app:click('#bots-issue-pr-tk-2')
 	app:frames(20)
 	expect(app:state("links_last")).to_be("app:https://github.com/blankPen/Nia/pull/186")
@@ -244,6 +245,31 @@ test("an issue row shows its pull request and clicking it opens the link without
 		expect(tab.kind).never.to_be("worker")
 	end
 	expect(app:state("shell_route_path")).to_be("/session/a1")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a pull request chip names its open, merged, closed or draft state", function()
+	local app = open()
+	app:click('#panel-strip >> role:tab "Issues"')
+	app:frames(20)
+	expect(app:has('#bots-issue-tk-2 >> role:button "Pull request 186, open"')).to_be(true)
+	for _, state in ipairs({ "merged", "closed", "draft" }) do
+		app:set_state("bot_tickets", {
+			state = "ready",
+			tickets = {
+				ticket(2, "补 relay 单测", "waiting", {
+					alias = "relay",
+					needKind = "input",
+					workerChatId = "b1",
+					pullRequest = "https://github.com/blankPen/Nia/pull/186",
+					pullRequestState = state,
+				}),
+			},
+		} :: any)
+		app:frames(10)
+		expect(app:has(`#bots-issue-tk-2 >> role:button "Pull request 186, {state}"`)).to_be(true)
+		expect(app:has(`#bots-issue-pr-tk-2`)).to_be(true)
+	end
 	expect(app:error()).to_be(nil)
 end)
 
