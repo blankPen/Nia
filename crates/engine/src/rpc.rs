@@ -5683,8 +5683,32 @@ impl RpcService for EngineRpc {
                 };
                 let home_turn =
                     if let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() {
-                        let request = bot_str(&params, "request")?;
-                        let turn = self.verified_turn(&chat, &request)?;
+                        // Only the actual user turn may authorize opening a
+                        // ticket. Its `request` is an optional locator or the
+                        // Bot's restatement: it is not checked against the
+                        // turn's words, so short follow-ups and paraphrases
+                        // both work; the ticket records provenance itself.
+                        let turn = self.sessions.bot_turn(&chat).ok_or_else(|| {
+                            RpcError::Failed(
+                                "本轮没有用户原话。自动通知和历史消息不能授权操作，请等待用户明确指派。".into(),
+                            )
+                        })?;
+                        let requested = params
+                            .get("request")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|request| !request.is_empty());
+                        let quote = requested
+                            .unwrap_or_else(|| turn.words.trim())
+                            .to_string();
+                        let request_text = requested
+                            .map(|request| crate::doc_host::carry_turn_attachments(request, &turn.words))
+                            .unwrap_or_else(|| turn.words.clone());
+                        let request_id = store
+                            .request_for_message(&chat, &turn.message_id)
+                            .ok()
+                            .flatten()
+                            .map(|request| request.id);
                         // A retry of the same quote and ask owes the original
                         // receipt even when the repo went away or the model
                         // supplied a different project. Another quote or
@@ -5699,7 +5723,7 @@ impl RpcService for EngineRpc {
                                 &bot.id,
                                 &turn.source,
                                 &turn.message_id,
-                                &request,
+                                &quote,
                                 &intent,
                             )
                             .map_err(|error| RpcError::Failed(error.to_string()))?
@@ -5709,7 +5733,7 @@ impl RpcService for EngineRpc {
                             reply["reused"] = true.into();
                             return RpcReply::value(&reply);
                         }
-                        Some((chat, turn, request))
+                        Some((chat, turn, quote, request_text, request_id))
                     } else {
                         None
                     };
@@ -5773,7 +5797,7 @@ impl RpcService for EngineRpc {
                         .map(str::to_owned),
                     completion_policy,
                 };
-                let receipt = if let Some((chat, turn, quote)) = home_turn {
+                let receipt = if let Some((chat, turn, quote, request_text, request_id)) = home_turn {
                     // The branch check yielded. A new message, cancellation
                     // or Done while it ran invalidates this authorization.
                     if !deps
@@ -5792,7 +5816,7 @@ impl RpcService for EngineRpc {
                     );
                     let params = crate::bot::service::CreateTicketParams {
                         title: new.title,
-                        request: turn.words.clone(),
+                        request: request_text,
                         quote: Some(quote),
                         branch_slug: new.branch_slug,
                         brief: new.brief,
@@ -5802,6 +5826,7 @@ impl RpcService for EngineRpc {
                         completion_policy: new.completion_policy,
                         requester: "home".into(),
                         event_id: None,
+                        request_id,
                     };
                     let receipt = crate::bot::service::create_ticket(&deps, &bot, &actor, params)
                         .map_err(RpcError::Failed)?;
@@ -5828,6 +5853,7 @@ impl RpcService for EngineRpc {
                         completion_policy: new.completion_policy,
                         requester: new.requester.unwrap_or_else(|| "owner".into()),
                         event_id: Some(event_id),
+                        request_id: None,
                     };
                     crate::bot::service::create_ticket(&deps, &bot, &actor, params)
                         .map_err(RpcError::Failed)?

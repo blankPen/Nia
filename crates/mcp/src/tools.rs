@@ -159,10 +159,10 @@ fn bot_tools() -> Vec<ToolDef> {
                     "requestId": { "type": "string" },
                     "items": { "type": "array", "items": { "type": "object", "properties": {
                         "goal": { "type": "string" }, "scope": { "type": "string" },
-                        "project": { "type": "string" }, "acceptance": { "type": "string" },
-                        "sourceRef": { "type": "string" }, "branchSlug": { "type": "string" },
+                        "project": { "type": "string", "description": "Project alias or spaceId from the request's projects." }, "acceptance": { "type": "string" },
+                        "sourceRef": { "type": "string", "description": "Optional locator: the user's words (this or earlier turns) or a paraphrase; not verified verbatim and may be omitted." }, "branchSlug": { "type": "string" },
                         "completionPolicy": { "type": "string", "enum": ["worker-report", "verified-pull-request"], "description": "Use verified-pull-request only when the user asked for a verified GitHub PR delivery; it requires an isolated worktree and acceptance. Investigation or read-only work stays worker-report." }
-                    }, "required": ["goal", "scope", "project", "acceptance", "sourceRef"] } }
+                    }, "required": ["goal", "scope", "project", "acceptance"] } }
                 },
                 "required": ["requestId", "items"]
             }),
@@ -174,7 +174,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_CREATE,
-            description: "Queue one background worker for the user's current execution request. Choose a project from the latest bot_board, look up missing projects only when necessary. Put context in brief, acceptance in doneMeans. Return the receipt immediately. reused=true means the existing ticket was returned without a new dispatch.",
+            description: "Queue one background worker for the user's current execution request. Choose a project from the latest bot_board, look up missing projects only when necessary. State your understanding of the requirement in title/brief/doneMeans; `request` is only an optional locator (an excerpt or paraphrase, even from earlier turns) and may be omitted. The engine still records which user message authorized the ticket. Return the receipt immediately. reused=true means the existing ticket was returned without a new dispatch.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -182,11 +182,11 @@ fn bot_tools() -> Vec<ToolDef> {
                     "branchSlug": { "type": "string", "description": "Optional semantic English kebab-case slug naming the work itself, 2–5 words (`limit-bot-reply-length`). Lowercase ASCII letters, digits and single hyphens only. Do not add the `NIA-N` prefix (the engine adds it) or a `nia/` namespace. When omitted, the engine falls back to a slug of `title`." },
                     "brief": { "type": "string", "description": "A paragraph of context for the worker." },
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
-                    "request": { "type": "string", "description": "Quote verbatim the part of the current user message that states this request, without board or channel metadata. The engine verifies the quote and passes the entire original to the worker. When one message carries several independent requests, open one ticket per request and quote the matching passage for each; retrying the same request repeats the same quote." },
+                    "request": { "type": "string", "description": "Optional locator: an excerpt of the user's words (this or earlier turns) or your restatement of what they asked for; never required and not compared verbatim. When omitted the worker receives the current user message. Retrying the same request with the same request/title/brief/doneMeans reuses its ticket." },
                     "project": { "type": "string", "description": "Project alias or spaceId from bot_board or bot_project_list. Omit only for a single project." },
                     "completionPolicy": { "type": "string", "enum": ["worker-report", "command-pass", "human-review", "pull-request-created", "verified-pull-request", "pull-request-merged"], "description": "Match the user's requested outcome. Use verified-pull-request for delivery of a non-draft GitHub PR with current CI passing and no conflicts, without requiring or authorizing merge. Requires an isolated worktree. Use pull-request-merged only when the requested outcome requires merge. Use command-pass when no PR is required but a check must pass, human-review when a person must accept, or worker-report for a report." }
                 },
-                "required": ["title", "request"]
+                "required": ["title"]
             }),
         },
         ToolDef {
@@ -1715,9 +1715,9 @@ impl Tools {
         if params
             .get("request")
             .and_then(Value::as_str)
-            .is_none_or(|s| s.trim().is_empty())
+            .is_some_and(|request| request.trim().is_empty())
         {
-            anyhow::bail!("request is required: quote what the person asked for");
+            params.as_object_mut().unwrap().remove("request");
         }
         let ticket = self.bot_call(nia_rpc::methods::CREATE_TICKET, params).await?;
         let number = ticket.get("number").and_then(Value::as_u64).unwrap_or_default();
@@ -6590,11 +6590,18 @@ mod tests {
             );
         }
         assert!(home.has(BOT_TICKET_STEER) && home.has(BOT_TICKET_ANSWER));
-        assert!(
-            home.call(BOT_TICKET_CREATE, json!({"request":"  "}))
-                .await
-                .is_err()
-        );
+        // request is an optional locator: omitting it (or leaving it blank)
+        // still opens a ticket from the Bot's understanding.
+        let without_request = home
+            .call(BOT_TICKET_CREATE, json!({ "title": "fix", "request": "  " }))
+            .await
+            .unwrap();
+        assert_eq!(without_request["ticketId"], "NIA-1");
+        {
+            let writes = world.writes.lock().unwrap();
+            assert_eq!(writes.len(), 1);
+            assert!(writes[0].1.get("request").is_none(), "{:?}", writes[0].1);
+        }
         let receipt = home
             .call(
                 BOT_TICKET_CREATE,
@@ -6607,8 +6614,8 @@ mod tests {
         assert_eq!(receipt["reused"], true);
         assert_eq!(receipt["ticketId"], "NIA-1");
         let writes = world.writes.lock().unwrap();
-        assert_eq!(writes.len(), 1);
-        assert!(writes[0].1.get("eventId").is_none());
+        assert_eq!(writes.len(), 2);
+        assert!(writes[1].1.get("eventId").is_none());
     }
 
     #[tokio::test]

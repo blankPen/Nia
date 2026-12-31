@@ -164,7 +164,9 @@ pub(crate) fn plan(
     if request.plan_rev == 0 {
         let (_, words) = original(deps, &request)?;
         for proposal in proposals {
-            validate_access(deps, bot, &request, &proposal.project)?;
+            let project = nia_bot::intake::resolve_project(&request.incoming.projects, &proposal.project)
+                .ok_or_else(|| "project is outside the request's scope".to_string())?;
+            validate_access(deps, bot, &request, &project.space_id)?;
         }
         deps.bot.store().submit_request_plan(&request.id, &words, proposals).map_err(failed)?;
     }
