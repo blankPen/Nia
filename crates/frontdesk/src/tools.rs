@@ -336,28 +336,19 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_ASK_QUESTION,
-            "向用户展示一张可点选的提问卡片：一个问题 + 2~3 个互斥选项（可多选，可开放「其他」自定义回答）。只在确实需要用户拍板、且有明确互相排斥的选项时使用（例如合并/不合并、在几个实现方案里选一个、普通问答里让用户挑一项）；能直接回答、已有明确授权或只是汇报时不要为了走流程而提问。每个选项的 effect 写清「选它就授权哪一件具体的事」；用户点选只授权该选项声明的动作，超出范围的事（例如点了合并不等于授权发布）必须另行征求同意。调用后等待用户点选或直接打字回复；绝不要自己替用户回答、把提问当成已批准，也不要在用户还没回答时重复提问。",
+            "向用户提问并把选项显示在会话的问题浮层里：一个问题 + 2~3 个互斥选项（可多选；用户也可以直接键入自己的回答）。只在确实需要用户拍板、且有明确互相排斥的选项时使用（例如合并/不合并、在几个实现方案里选一个、普通问答里让用户挑一项）；能直接回答、已有明确授权或只是汇报时不要为了走流程而提问。调用后工具会停在那里等待用户点选或键入；用户的回答会作为工具结果返回给你，同时就是用户本轮的明确输入——只按所选选项声明的动作继续，不能外推（例如选了「合并 PR」不等于授权发布）。绝不要自己替用户回答、把提问当成已批准，也不要在用户还没回答时重复提问。",
             json!({
                 "type": "object",
                 "properties": {
-                    "question": { "type": "string", "description": "需要用户决定的问题，一句话说清" },
+                    "question": { "type": "string", "description": "需要用户决定的问题，一句话说清；要授权动作时写清范围" },
                     "header": { "type": "string", "description": "可选短标题，例如「合并确认」" },
                     "options": {
                         "type": "array",
                         "minItems": 2,
                         "maxItems": 3,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "label": { "type": "string", "description": "选项上的短标签" },
-                                "effect": { "type": "string", "description": "选它就明确授权的具体动作；没有额外授权时写结果或留空" },
-                                "description": { "type": "string", "description": "可选补充说明" }
-                            },
-                            "required": ["label"]
-                        }
+                        "items": { "type": "string", "description": "选项文字（也代表选它就声明的那件事，例如「合并 PR」）" }
                     },
-                    "multiSelect": { "type": "boolean", "description": "是否可多选，默认 false（单选）" },
-                    "allowCustom": { "type": "boolean", "description": "是否开放「其他」自定义回答，默认 false" }
+                    "multiSelect": { "type": "boolean", "description": "是否可多选，默认 false（单选）" }
                 },
                 "required": ["question", "options"],
                 "additionalProperties": false

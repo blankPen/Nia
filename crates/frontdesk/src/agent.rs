@@ -164,6 +164,7 @@ impl Agent {
             authorized: input.authorized,
             user_text: input.user_text.clone(),
             shared: false,
+            input: None,
         };
         self.run_prepared(input.system, messages, context, events).await
     }

@@ -6039,6 +6039,44 @@ impl DocHost {
         self.append_bot_delivery_notice_if(chat_id, message_id, text, || true).await
     }
 
+    /// Append an open (`resolved: false`) input part carrying a Bot question
+    /// to the chat doc. Used by the RPC/MCP path where no in-process run
+    /// holds a resolver: the desktop's existing question overlay renders the
+    /// same Input part, and the person's answer arrives as `RespondInput` and
+    /// takes the orphan fallback below (stamps the part resolved and delivers
+    /// the answer as the next user turn). Idempotent by `request_id`.
+    pub(crate) async fn append_bot_question(
+        &self,
+        chat_id: &str,
+        request_id: &str,
+        question: nia_proto::UserInputQuestion,
+    ) -> Result<(), EngineError> {
+        let handle = self.open(chat_id)?;
+        let _drain = handle.drain_lock.lock().await;
+        let entry_id = format!("bot-question-{request_id}");
+        if handle.doc.read_entries_shared()?.iter().any(|entry| entry.id == entry_id) {
+            return Ok(());
+        }
+        handle.doc.push_message(&SessionMessageEntry {
+            id: entry_id,
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::Input {
+                id: request_id.to_owned(),
+                request_id: request_id.to_owned(),
+                questions: vec![question],
+                resolved: false,
+                answers: None,
+            }],
+            created_at: now_ms(),
+            device_id: handle.device_id.clone(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })?;
+        self.persist_fork(&handle)?;
+        Ok(())
+    }
+
     /// Recheck the notice after taking the chat drain lock. A stale notice is
     /// skipped without writing anything; the caller may safely re-read.
     pub(crate) async fn append_bot_delivery_notice_if(

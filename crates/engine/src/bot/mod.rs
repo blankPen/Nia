@@ -29,6 +29,7 @@ pub mod native;
 mod outcome_action;
 pub mod outbox;
 pub mod prompt;
+pub(crate) mod question;
 pub mod provider_sources;
 pub mod reporter;
 pub mod reconcile;

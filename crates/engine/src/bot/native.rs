@@ -17,7 +17,7 @@ use nia_frontdesk::agent::{Agent, AgentEvent, AgentLimits};
 use nia_frontdesk::context::{
     ContextBudget, ContextLayers, ContextStats, assemble,
 };
-use nia_frontdesk::executor::{ToolContext, ToolExecutor, ToolOutcome};
+use nia_frontdesk::executor::{AskUserFn, InputBridge, ToolContext, ToolExecutor, ToolOutcome};
 use nia_frontdesk::history::{compact, enforce_anchors, extract_anchors};
 use nia_frontdesk::metrics::TurnMetrics;
 use nia_frontdesk::model::{ChatModel, InlineImage, Message};
@@ -284,7 +284,7 @@ impl NativeToolbox {
     }
 
     fn allow(&self, ctx: &ToolContext) -> Result<(), ToolOutcome> {
-        if !ctx.authorized || ctx.user_text.trim().is_empty() {
+        if !ctx.authorized || ctx.user_words().trim().is_empty() {
             return Err(ToolOutcome::error(
                 "本轮没有用户原话授权，不能执行这个操作。你只能根据 Issue 事实向用户汇报。",
             ));
@@ -359,7 +359,7 @@ impl ToolExecutor for NativeToolbox {
 
 impl NativeToolbox {
     fn actor(&self, ctx: &ToolContext) -> ServiceActor {
-        let mut actor = ServiceActor::bot(ctx.source.clone(), ctx.message_id.clone(), ctx.user_text.clone());
+        let mut actor = ServiceActor::bot(ctx.source.clone(), ctx.message_id.clone(), ctx.user_words());
         actor.authorized = ctx.authorized;
         actor
     }
@@ -467,7 +467,7 @@ impl NativeToolbox {
             .ok_or_else(|| ToolOutcome::error("source is required"))?;
         let request = arg_str(args, "request")
             .ok_or_else(|| ToolOutcome::error("缺少 request：必须逐字引用本轮用户原话"))?;
-        nia_frontdesk::verify_quote(&ctx.user_text, request).map_err(ToolOutcome::error)?;
+        nia_frontdesk::verify_quote(&ctx.user_words(), request).map_err(ToolOutcome::error)?;
         let skill = arg_str(args, "skill").map(str::trim).filter(|skill| !skill.is_empty());
         let rev = arg_str(args, "rev").map(str::trim).filter(|rev| !rev.is_empty());
         let installed = crate::bot::skills::install(&self.files(), source, skill, rev)
@@ -490,10 +490,11 @@ impl NativeToolbox {
         .with_receipt(format!("已安装 skill「{}」", installed.name)))
     }
 
-    /// 向用户展示一张结构化提问卡片（2~3 个互斥选项，可多选/可自定义）。
-    /// 问题作为一条 `[提问]` 状态消息写进当前会话的聊天文档（随文档同步与
-    /// 持久化），卡片状态由后续的用户消息派生；这里不接收任何「答案」参数，
-    /// 用户点选或直接打字回复才是唯一的回答来源，Bot 不能自问自答。
+    /// 把问题交给会话既有问题浮层（`MessagePart::Input` → 桌面端
+    /// `ds/composer_ask`）：经 `controls.request_input` 发出 `InputRequested`，
+    /// 这里原地等待用户点选或键入的回答；回答从既有的 `RespondInput`
+    /// 命令回到这个 future，再作为工具结果交还模型继续同一回合。工具没有
+    /// 答案参数，模型不能自问自答；没有回答（关闭/中断）时返回 closed。
     async fn ask_question(
         &self,
         args: &Value,
@@ -504,29 +505,51 @@ impl NativeToolbox {
                 "心跳巡检不能向用户提问：只汇总进展与建议，需要决定的事项写进建议里。",
             ));
         }
-        let id = nia_proto::next_question_id();
-        let question = nia_proto::AskQuestion::from_tool_args(&id, args).map_err(ToolOutcome::error)?;
-        let notice_id = format!("bot-question-{id}");
-        let notice = question.render_notice();
-        self.deps
-            .doc_host
-            .append_bot_notice(&self.chat_id, &notice_id, &notice)
-            .await
-            .map_err(|error| ToolOutcome::error(format!("无法把提问写入会话：{error}")))?;
+        if !ctx.authorized {
+            return Err(ToolOutcome::error(
+                "本轮没有用户原话授权，不能向用户提问。",
+            ));
+        }
+        let question = crate::bot::question::from_tool_args(args).map_err(ToolOutcome::error)?;
+        let Some(input) = ctx.input.clone() else {
+            return Err(ToolOutcome::error(
+                "当前会话没有连接问题浮层，无法向用户提问；请直接用文字说明需要用户决定的事。",
+            ));
+        };
+        let options = question.options.clone();
+        let answers = input.ask(vec![question]).await.unwrap_or_default();
+        let labels: Vec<String> = answers
+            .iter()
+            .flat_map(|answer| answer.labels.iter())
+            .map(|label| label.trim().to_string())
+            .filter(|label| !label.is_empty())
+            .collect();
+        if labels.is_empty() {
+            return Ok(ToolOutcome::ok(
+                json!({
+                    "status": "closed",
+                    "options": options,
+                    "note": "用户关闭了提问或没有回答。不要自己替用户决定；如果不需要这个决定就按最保守方案继续并在回复里说明，如果仍然需要就先停下等用户回复。"
+                })
+                .to_string(),
+            )
+            .with_receipt("用户未回答提问"));
+        }
+        let text = labels.join("、");
+        // 点选/键入的回答是本轮的明确用户输入：记入上下文，本轮后续工具的
+        // 原话校验与授权判断都能看到它。
+        input.record_answer(&text);
         Ok(ToolOutcome::ok(
             json!({
-                "shown": true,
-                "questionId": question.id,
-                "status": "waiting_for_user",
-                "options": question.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>(),
-                "note": "提问卡片已展示给用户，正在等待用户点选或直接回复。不要自己替用户回答，也不要在用户回复前重复提问或把问题视为已同意。"
+                "status": "answered",
+                "selected": labels,
+                "userInput": text,
+                "options": options,
+                "note": "用户已通过浮层点选或键入回答，这就是用户本轮的明确输入。接下来只按所选选项声明的动作继续，不能外推或顺带做未声明的动作（例如选了「合并 PR」不等于授权发布）；用户键入了自定义内容时按那段文字本身理解。不要重复提问。"
             })
             .to_string(),
         )
-        .with_receipt(format!(
-            "已向用户提问，等待选择：{}",
-            excerpt(&question.question, 40)
-        )))
+        .with_receipt(format!("用户选择：{}", excerpt(&text, 30))))
     }
 
     fn ticket_create(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
@@ -541,7 +564,7 @@ impl NativeToolbox {
             // ticket still carries the full turn including the local
             // attachment paths, so the worker can open the files. `quote`
             // stays the fragment for verbatim verification and idempotency.
-            request: crate::doc_host::carry_turn_attachments(request, &ctx.user_text),
+            request: crate::doc_host::carry_turn_attachments(request, &ctx.user_words()),
             quote: Some(request.to_string()),
             branch_slug: arg_str(args, "branchSlug").unwrap_or_default().to_string(),
             brief: arg_str(args, "brief").unwrap_or_default().to_string(),
@@ -908,16 +931,24 @@ pub struct NativeFrontDesk {
     deps: BotDeps,
     bot: Bot,
     chat_id: String,
+    ask_user: Option<AskUserFn>,
 }
 
 impl NativeFrontDesk {
     pub fn new(deps: BotDeps, bot: Bot) -> Self {
         let chat_id = bot.home_chat_id.clone().unwrap_or_default();
-        Self { deps, bot, chat_id }
+        Self { deps, bot, chat_id, ask_user: None }
     }
 
     pub fn for_chat(deps: BotDeps, bot: Bot, chat_id: impl Into<String>) -> Self {
-        Self { deps, bot, chat_id: chat_id.into() }
+        Self { deps, bot, chat_id: chat_id.into(), ask_user: None }
+    }
+
+    /// 接入会话的提问通道（`RunControls::request_input`）：工具里的
+    /// `bot_ask_question` 经它发问题并等待用户回答。
+    pub fn with_ask_user(mut self, ask_user: AskUserFn) -> Self {
+        self.ask_user = Some(ask_user);
+        self
     }
 
     pub fn bot(&self) -> &Bot {
@@ -1115,6 +1146,7 @@ impl NativeFrontDesk {
             authorized: input.authorized,
             user_text: input.user_text.clone(),
             shared: input.shared,
+            input: self.ask_user.clone().map(InputBridge::new),
         };
         let limits = AgentLimits {
             max_rounds: input.max_rounds.unwrap_or_else(|| self.max_rounds()),
@@ -1944,11 +1976,13 @@ impl Harness for NativeHarness {
         let started = Instant::now();
         let chat_id = self.chat_id.clone();
         let turn_id = self.message_id.clone();
+        let ask_user: AskUserFn = Arc::from(controls.request_input);
         let frontdesk = NativeFrontDesk::for_chat(
             self.deps.clone(),
             self.bot.clone(),
             self.chat_id.clone(),
-        );
+        )
+        .with_ask_user(ask_user);
         let mut input = self.turn_input(&request.prompt);
         input.images = load_attachment_images(&request.attachments).await;
         let input_source = input.source.clone();

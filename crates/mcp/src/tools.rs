@@ -375,28 +375,19 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_ASK_QUESTION,
-            description: "Show the person a clickable question card: one question with 2–3 mutually exclusive options (single-select, optionally multi-select and/or an 'Other' custom answer). Use it only when a decision is genuinely the person's to make and the choices are clear (merge now or not, pick one implementation, choose between concrete answers). Answer directly, or act on clear existing authorization, instead of asking for the sake of a flow. Each option's `effect` states exactly what choosing it authorizes; a click authorizes only that option's declared action, never anything beyond it (choosing merge does not authorize release). The tool has no answer field: after asking, wait for the person to click or type a reply; never answer on their behalf or treat the question as approved.",
+            description: "Ask the person a question using the chat's existing question overlay: one question with 2–3 mutually exclusive options (single-select unless multiSelect; the person may also type their own answer). Use it only when a decision is genuinely the person's to make and the choices are clear (merge now or not, pick one implementation, choose between concrete answers). Answer directly, or act on clear existing authorization, instead of asking for the sake of a flow. Each option's text is the action it declares; a pick authorizes only that declared action, never anything beyond it (choosing merge does not authorize release). The tool has no answer field: it shows the question and returns waiting_for_user; the person's pick or typed reply arrives as their next message — never answer on their behalf or treat the question as approved.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "question": { "type": "string", "description": "The decision to put to the person, one clear sentence or short paragraph." },
-                    "header": { "type": "string", "description": "Optional short card title, e.g. `Merge?`." },
+                    "header": { "type": "string", "description": "Optional short overlay title, e.g. `Merge?`." },
                     "options": {
                         "type": "array",
                         "minItems": 2,
                         "maxItems": 3,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "label": { "type": "string", "description": "Short label on the option button." },
-                                "effect": { "type": "string", "description": "Exactly what choosing this option authorizes or results in." },
-                                "description": { "type": "string", "description": "Optional supporting line." }
-                            },
-                            "required": ["label"]
-                        }
+                        "items": { "type": "string", "description": "Short option text; the text also names what picking it declares (e.g. `Merge PR`)." }
                     },
-                    "multiSelect": { "type": "boolean", "description": "Allow choosing several options (default false: single choice)." },
-                    "allowCustom": { "type": "boolean", "description": "Offer an 'Other' free-text answer (default false)." }
+                    "multiSelect": { "type": "boolean", "description": "Allow choosing several options (default false: single choice)." }
                 },
                 "required": ["question", "options"],
                 "additionalProperties": false
@@ -1724,7 +1715,7 @@ impl Tools {
     async fn bot_ask_question(&self, args: Value) -> anyhow::Result<Value> {
         let bot_id = self.bot_id()?;
         let mut params = json!({ "botId": bot_id });
-        for key in ["question", "header", "options", "multiSelect", "allowCustom"] {
+        for key in ["question", "header", "options", "multiSelect"] {
             if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
                 params[key] = value.clone();
             }

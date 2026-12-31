@@ -227,11 +227,12 @@ pub mod methods {
     /// suggestions}`. Records a heartbeat turn's structured result (only a
     /// Bot's own agent or the person may call it).
     pub const HEARTBEAT_SUBMIT: &str = "HeartbeatSubmit";
-    /// `{botId, question, options, multiSelect?, allowCustom?, header?}` →
-    /// `{shown, questionId, status}`. Persists a structured `[提问]` card
-    /// notice in the Bot's home chat; only the Bot's own main-session agent
-    /// may call it. There is no answer field: only a later user message
-    /// answers a question.
+    /// `{botId, question, options, multiSelect?, header?}` →
+    /// `{shown, requestId, status, options, note}`. Writes an open input part
+    /// into the Bot's home chat so the existing question overlay shows it;
+    /// the person's pick arrives as `RespondInput` and is delivered as the
+    /// next user turn. Only the Bot's own main-session agent may call it.
+    /// There is no answer field: only the person's answer answers it.
     pub const BOT_ASK_QUESTION: &str = "BotAskQuestion";
     /// `{botId}` → `{queued}`. Runs one heartbeat now, bypassing interval,
     /// quiet hours and fingerprint (still recorded in history and budgets).
