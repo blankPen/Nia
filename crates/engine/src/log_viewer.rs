@@ -15,7 +15,7 @@
 //!                               `limit`, `offset`, `order`)
 //! - `GET /api/feedback`         [`feedback::status`]
 //! - `POST /api/feedback`        `{enabled}` — the same switch as the app
-//! - `POST /api/feedback/retry`  create feedback sessions for kept reports
+//! - `POST /api/feedback/retry`  retry kept reports via the background agent
 //! - `GET /api/meta`             version, paths, viewer URL
 
 use std::collections::HashMap;

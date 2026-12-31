@@ -1277,7 +1277,7 @@
         },
         "feedback": {
           "label": "Automatically report error logs",
-          "on": "When something fails, Nia creates a feedback chat where the feedback skill submits a scrubbed report with your local gh CLI.",
+          "on": "On an App error, Nia runs the feedback skill in the background to submit a scrubbed report with your local gh CLI. No chat is created; failed tool calls inside a chat are not reported.",
           "off": "When off, errors stay in the local log only.",
           "not_configured": "Local gh CLI not found: errors are saved to the pending list. Install gh and run gh auth login, then retry.",
           "terms": "feedback report error github issue bug report"

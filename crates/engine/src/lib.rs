@@ -233,7 +233,8 @@ pub struct EngineCore {
     /// The updater's token-change wake forwarder — owned so shutdown can end it.
     updater_wake: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Engine-owned error-feedback controller: turns pending reports into
-    /// feedback sessions. Kept here so shutdown can cancel and await it.
+    /// background agent runs (no Nia chat). Kept here so shutdown can cancel
+    /// and await it.
     feedback_runtime: std::sync::OnceLock<Arc<feedback::FeedbackRuntime>>,
     /// Exclusive data-dir lock — held for the engine's lifetime (single-instance).
     /// This process's agents, recorded in the data dir so that whatever
@@ -653,11 +654,8 @@ impl EngineCore {
     ) {
         let runtime = feedback::FeedbackRuntime::start(
             self.repos.data_dir().to_path_buf(),
-            self.device_id.clone(),
             default_harness,
             self.registry.clone(),
-            self.sessions.clone(),
-            self.workspace.clone(),
             gh_locator,
         );
         let _ = self.feedback_runtime.set(runtime);

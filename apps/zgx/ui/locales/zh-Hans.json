@@ -1277,7 +1277,7 @@
         },
         "feedback": {
           "label": "自动反馈错误日志",
-          "on": "出错时自动创建一个反馈会话，由 feedback skill 调用本机 gh CLI 提交 GitHub Issue。",
+          "on": "App 自身出错时在后台调用 feedback skill，用本机 gh CLI 提交 GitHub Issue，不会创建会话；会话里的工具调用失败不上报。",
           "off": "关闭时错误只保留在本机日志中。",
           "not_configured": "未找到本机 gh CLI：错误会保存在待上报列表，安装并运行 gh auth login 后可重试。",
           "terms": "反馈 上报 错误 报告 github issue bug report feedback error"
