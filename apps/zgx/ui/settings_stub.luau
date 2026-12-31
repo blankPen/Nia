@@ -78,6 +78,9 @@ local engine: { [string]: any } = {
 		repo = "blankPen/Nia",
 		pending = 0,
 		pendingReports = {},
+		scanIntervalSecs = 1800,
+		lastScanAt = nil,
+		lastScanFound = 0,
 	},
 	GetWorktreeSettings = {
 		settings = { useCustomDirectory = false },

@@ -401,12 +401,9 @@ impl Event {
             }
             recent.push_back(stored.clone());
         }
-        if reportable
-            && stored.category != "feedback"
-            && !crate::feedback::is_feedback_chat(stored.chat.as_deref())
-        {
-            crate::feedback::enqueue_error(&stored);
-        }
+        // Reporting is not done here: the feedback controller scans this log
+        // on its own timer (and `/feedback` reads it on demand).
+        let _ = reportable;
         Some(stored)
     }
 }
