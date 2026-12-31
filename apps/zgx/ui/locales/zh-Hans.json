@@ -4731,7 +4731,16 @@
       "cancel": "取消",
       "required": "请填写任务名称和执行内容。",
       "invalid_interval": "间隔需填写大于 0 的整数。",
-      "failed_title": "保存失败"
+      "failed_title": "保存失败",
+      "description": "按固定时间或间隔自动运行一段提示词。",
+      "destination_label": "运行落点",
+      "destination_new": "每次运行新开会话",
+      "destination_hint": "每次运行都会新开一个会话，在所选项目里执行你写的指令。",
+      "project_path_hint": "运行时在 {path} 启动。",
+      "run_at": "运行时间",
+      "interval_hint": "间隔范围 1 分钟到 7 天。",
+      "enabled_label": "启用",
+      "enabled_hint": "暂停的任务仍会保留，但不会自动运行。"
     },
     "run": {
       "trigger_schedule": "定时触发",
@@ -4746,6 +4755,15 @@
       "loading": "加载运行记录…",
       "empty_title": "还没有运行记录",
       "empty_body": "点「立即运行」试试，或等待下次计划时间。"
+    },
+    "weekday_short": {
+      "mon": "一",
+      "tue": "二",
+      "wed": "三",
+      "thu": "四",
+      "fri": "五",
+      "sat": "六",
+      "sun": "日"
     }
   }
 }

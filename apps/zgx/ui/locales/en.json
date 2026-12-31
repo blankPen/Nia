@@ -4731,7 +4731,16 @@
       "cancel": "Cancel",
       "required": "Give the task a name and an instruction.",
       "invalid_interval": "Enter a whole number of minutes or hours greater than zero.",
-      "failed_title": "Couldn't save the task"
+      "failed_title": "Couldn't save the task",
+      "description": "Run a prompt automatically at a fixed time or on an interval.",
+      "destination_label": "Destination",
+      "destination_new": "New chat each run",
+      "destination_hint": "Each run starts a new chat in the project below with the instruction you write.",
+      "project_path_hint": "Runs start in {path}.",
+      "run_at": "Run at",
+      "interval_hint": "Between 1 minute and 7 days.",
+      "enabled_label": "Enabled",
+      "enabled_hint": "Disabled tasks stay saved but do not run."
     },
     "run": {
       "trigger_schedule": "Scheduled",
@@ -4746,6 +4755,15 @@
       "loading": "Loading runs…",
       "empty_title": "No runs yet",
       "empty_body": "Run it now or wait for the next scheduled time."
+    },
+    "weekday_short": {
+      "mon": "Mo",
+      "tue": "Tu",
+      "wed": "We",
+      "thu": "Th",
+      "fri": "Fr",
+      "sat": "Sa",
+      "sun": "Su"
     }
   }
 }

@@ -154,6 +154,22 @@ function M.weekday_name(day: number): string
 	return ui.t(WEEKDAY_KEYS[day + 1] or "scheduled.weekday.mon"):get()
 end
 
+local SHORT_KEYS = {
+	"scheduled.weekday_short.mon",
+	"scheduled.weekday_short.tue",
+	"scheduled.weekday_short.wed",
+	"scheduled.weekday_short.thu",
+	"scheduled.weekday_short.fri",
+	"scheduled.weekday_short.sat",
+	"scheduled.weekday_short.sun",
+}
+
+-- Two letters in English (Mo Tu We …), one character in Chinese (一二三…),
+-- for a tight segmented row of weekdays.
+function M.weekday_short(day: number): string
+	return ui.t(SHORT_KEYS[day + 1] or "scheduled.weekday_short.mon"):get()
+end
+
 -- One line saying when a task runs: "每 30 分钟", "每天 09:00",
 -- "周一、周三 09:30".
 function M.describe(schedule: Schedule?): string

@@ -34,6 +34,8 @@ local f_interval = ui.state("scheduled_form_interval", "1" :: string)
 local f_unit = ui.state("scheduled_form_unit", "hours" :: string)
 local f_time = ui.state("scheduled_form_time", "09:00" :: string)
 local f_days = ui.state("scheduled_form_days", {} :: { number })
+local f_enabled = ui.state("scheduled_form_enabled", true)
+local f_destination = ui.state("scheduled_form_destination", "new_chat" :: string)
 local saving = ui.state("scheduled_form_saving", false)
 local form_error = ui.state("scheduled_form_error", "")
 
@@ -89,11 +91,12 @@ local function open_create()
 		f_name:set("")
 		f_prompt:set("")
 		f_project:set("")
-		f_mode:set("interval")
+		f_mode:set("daily")
 		f_interval:set("1")
 		f_unit:set("hours")
 		f_time:set("09:00")
-		f_days:set({})
+		f_days:set({ 0, 1, 2, 3, 4, 5, 6 })
+		f_enabled:set(true)
 		form_error:set("")
 		saving:set(false)
 		form_open:set(true)
@@ -128,6 +131,7 @@ local function open_edit(task: scheduled.Task)
 		f_project:set(task.projectSpaceId or "")
 		f_mode:set(if schedule.kind == "daily" then "daily" else "interval")
 		f_days:set(days)
+		f_enabled:set(task.enabled ~= false)
 		form_error:set("")
 		saving:set(false)
 		form_open:set(true)
@@ -221,7 +225,13 @@ local function save()
 	if editing ~= "" then
 		params.taskId = editing
 	end
-	scheduled.call(method, params):after(function(task: any)
+	local function failed(err: any)
+		ui.batch(function()
+			saving:set(false)
+			form_error:set(err_text(err))
+		end)
+	end
+	local function saved(task: any)
 		ui.batch(function()
 			saving:set(false)
 			form_open:set(false)
@@ -230,12 +240,24 @@ local function save()
 		if type(task) == "table" and task.id then
 			select(task.id)
 		end
-	end, function(err: any)
-		ui.batch(function()
-			saving:set(false)
-			form_error:set(err_text(err))
-		end)
-	end)
+	end
+	if editing ~= "" then
+		-- The update keeps the task's existing enabled flag; carry the
+		-- form's switch over once it lands, then show the fresh row.
+		scheduled.call(method, params):after(function(task: any)
+			scheduled.call("SetScheduledTaskEnabled", {
+				taskId = editing,
+				enabled = f_enabled:peek(),
+			}):after(function()
+				saved(task)
+			end, function(_err: any)
+				saved(task)
+			end)
+		end, failed)
+	else
+		params.enabled = f_enabled:peek()
+		scheduled.call(method, params):after(saved, failed)
+	end
 end
 
 local function toggle_enabled(task: scheduled.Task)
@@ -660,6 +682,34 @@ local function project_options(): { any }
 	return out
 end
 
+local function project_hint(): string
+	local current = f_project:get()
+	if current ~= "" then
+		for _, project in sessions.projects:get() do
+			if project.id == current then
+				return ui.t("scheduled.form.project_path_hint", { path = project.path or project.name }):get()
+			end
+		end
+		local task = scheduled.task(editing_id:peek())
+		if task and task.projectPath and task.projectPath ~= "" then
+			return ui.t("scheduled.form.project_path_hint", { path = task.projectPath }):get()
+		end
+	end
+	return ui.t("scheduled.form.project_hint"):get()
+end
+
+local function field_label(text: string): Node
+	return ui.text {
+		text,
+		text_size = "$font.size.sm",
+		line_height = "$font.line.sm",
+		weight = "$font.weight.medium",
+		color = "$text.secondary",
+	}
+end
+
+-- The weekdays as one segmented row of toggles: every day picked by
+-- default, none picked means every day too (the engine's own rule).
 local function day_picker(): Node
 	local buttons = {}
 	local DAYS = { 0, 1, 2, 3, 4, 5, 6 }
@@ -672,40 +722,38 @@ local function day_picker(): Node
 			end
 			return false
 		end)
-		table.insert(buttons, ds.Button {
-			id = "scheduled-day-" .. tostring(day),
-			scheduled.weekday_name(day),
-			tone = function(): any
-				return if chosen:get() then "secondary" else "ghost"
-			end,
-			size = "sm",
-			on_click = function()
-				toggle_day(day)
-			end,
+		table.insert(buttons, ui.div {
+			grow = 1,
+			basis = 0,
+			min_w = 0,
+			ds.Button {
+				id = "scheduled-day-" .. tostring(day),
+				w_full = true,
+				scheduled.weekday_short(day),
+				tone = function(): any
+					return if chosen:get() then "secondary" else "ghost"
+				end,
+				size = "sm",
+				on_click = function()
+					toggle_day(day)
+				end,
+			},
 		})
 	end
-	return ui.column {
-		w_full = true,
-		gap = "$space.1",
-		ui.row {
-			w_full = true,
-			gap = "$space.1",
-			items = "center",
-			table.unpack(buttons),
-		},
-		ui.text {
-			ui.t("scheduled.form.days_hint"):get(),
-			text_size = "$font.size.xs",
-			color = "$text.tertiary",
-		},
+	return ui.row {
+		grow = 1,
+		min_w = 0,
+		gap = "$nia.space.hair",
+		p = "$nia.space.hair",
+		h = 32,
+		items = "center",
+		rounded = "$radius.md",
+		bg = "$nia.secondary.bg",
+		table.unpack(buttons),
 	}
 end
 
-local function schedule_fields(): Node
-	local mode_options = {
-		{ value = "interval", label = ui.t("scheduled.form.mode_interval"):get() },
-		{ value = "daily", label = ui.t("scheduled.form.mode_daily"):get() },
-	}
+local function schedule_controls(): Node
 	local unit_options = {
 		{ value = "minutes", label = ui.t("scheduled.form.unit_minutes"):get() },
 		{ value = "hours", label = ui.t("scheduled.form.unit_hours"):get() },
@@ -713,64 +761,108 @@ local function schedule_fields(): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.3",
-		ds.Select {
-			value = f_mode,
-			options = mode_options,
-			label = ui.t("scheduled.form.schedule_label"):get(),
+		-- (The schedule kind, as the tabs T3 Code puts beside "Schedule".)
+		ui.row {
 			w_full = true,
+			items = "center",
+			gap = "$space.3",
+			field_label(ui.t("scheduled.form.schedule_label"):get()),
+			ui.div { grow = 1 },
+			ds.Segmented {
+				id = "scheduled-mode",
+				value = f_mode,
+				h = 32,
+				options = {
+					{ value = "daily", label = ui.t("scheduled.form.mode_daily"):get() },
+					{ value = "interval", label = ui.t("scheduled.form.mode_interval"):get() },
+				},
+			},
 		},
-		ui.show(function(): boolean
-			return f_mode:get() == "interval"
-		end, ui.row {
-			w_full = true,
-			gap = "$space.2",
-			items = "end",
-			ui.column {
-				w = 120,
-				shrink = 0,
-				ds.TextField {
-					value = f_interval,
-					label = ui.t("scheduled.form.interval_label"):get(),
-					placeholder = "1",
-					w_full = true,
-				},
-			},
-			ui.column {
-				grow = 1,
-				min_w = 0,
-				ds.Select {
-					value = f_unit,
-					options = unit_options,
-					label = ui.t("scheduled.form.unit_label"):get(),
-					w_full = true,
-				},
-			},
-		}),
 		ui.show(function(): boolean
 			return f_mode:get() == "daily"
 		end, ui.column {
 			w_full = true,
-			gap = "$space.3",
-			ui.column {
-				w = 140,
+			gap = "$space.2",
+			ui.row {
+				w_full = true,
+				items = "center",
+				gap = "$space.2",
+				field_label(ui.t("scheduled.form.run_at"):get()),
 				ds.TextField {
 					value = f_time,
-					label = ui.t("scheduled.form.time_label"):get(),
 					placeholder = "09:00",
-					w_full = true,
+					w = 110,
 				},
-			},
-			ui.column {
-				w_full = true,
-				gap = "$space.1",
-				ui.text {
-					ui.t("scheduled.form.days_label"):get(),
-					text_size = "$font.size.sm",
-					color = "$text.secondary",
-				},
+				field_label(ui.t("scheduled.form.days_label"):get()),
 				day_picker(),
 			},
+			ui.text {
+				ui.t("scheduled.form.days_hint"):get(),
+				text_size = "$font.size.xs",
+				line_height = "$font.line.xs",
+				color = "$text.tertiary",
+			},
 		}),
+		ui.show(function(): boolean
+			return f_mode:get() == "interval"
+		end, ui.column {
+			w_full = true,
+			gap = "$space.2",
+			ui.row {
+				w_full = true,
+				items = "center",
+				gap = "$space.2",
+				field_label(ui.t("scheduled.form.interval_label"):get()),
+				ds.TextField {
+					value = f_interval,
+					placeholder = "1",
+					w = 110,
+				},
+				ds.Select {
+					value = f_unit,
+					options = unit_options,
+					w = 180,
+				},
+			},
+			ui.text {
+				ui.t("scheduled.form.interval_hint"):get(),
+				text_size = "$font.size.xs",
+				line_height = "$font.line.xs",
+				color = "$text.tertiary",
+			},
+		}),
+	}
+end
+
+local function enabled_row(): Node
+	return ui.row {
+		w_full = true,
+		items = "center",
+		gap = "$space.3",
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			gap = "$nia.space.hair",
+			ui.text {
+				ui.t("scheduled.form.enabled_label"):get(),
+				text_size = "$font.size.md",
+				line_height = "$font.line.md",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+			},
+			ui.text {
+				ui.t("scheduled.form.enabled_hint"):get(),
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.secondary",
+				wrap = true,
+			},
+		},
+		ds.Switch {
+			id = "scheduled-enabled",
+			value = f_enabled,
+			label = ui.t("scheduled.form.enabled_label"):get(),
+		},
 	}
 end
 
@@ -807,8 +899,17 @@ local function form_dialog(): Node
 		cancel = ui.t("scheduled.form.cancel"):get(),
 		ui.column {
 			w_full = true,
-			gap = "$space.3",
+			gap = "$space.4",
+			ui.text {
+				ui.t("scheduled.form.description"):get(),
+				w_full = true,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.secondary",
+				wrap = true,
+			},
 			ds.TextField {
+				id = "scheduled-form-name",
 				value = f_name,
 				label = ui.t("scheduled.form.name_label"):get(),
 				placeholder = ui.t("scheduled.form.name_placeholder"):get(),
@@ -816,14 +917,25 @@ local function form_dialog(): Node
 				w_full = true,
 			},
 			ds.Select {
+				id = "scheduled-form-destination",
+				value = f_destination,
+				options = {
+					{ value = "new_chat", label = ui.t("scheduled.form.destination_new"):get() },
+				},
+				label = ui.t("scheduled.form.destination_label"):get(),
+				hint = ui.t("scheduled.form.destination_hint"):get(),
+				w_full = true,
+			},
+			ds.Select {
+				id = "scheduled-form-project",
 				value = f_project,
 				options = project_options,
 				label = ui.t("scheduled.form.project_label"):get(),
-				hint = ui.t("scheduled.form.project_hint"):get(),
+				hint = project_hint,
 				w_full = true,
 			},
-			schedule_fields(),
 			ds.TextArea {
+				id = "scheduled-form-prompt",
 				value = f_prompt,
 				label = ui.t("scheduled.form.prompt_label"):get(),
 				placeholder = ui.t("scheduled.form.prompt_placeholder"):get(),
@@ -832,6 +944,9 @@ local function form_dialog(): Node
 				max_rows = 12,
 				w_full = true,
 			},
+			schedule_controls(),
+			ui.div { w_full = true, h = 1, bg = "$nia.group.rule" },
+			enabled_row(),
 			ui.show(function(): boolean
 				return form_error:get() ~= ""
 			end, ds.Callout {
