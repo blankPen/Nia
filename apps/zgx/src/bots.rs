@@ -54,8 +54,6 @@ const BOT_METHODS: &[&str] = &[
     "ArchiveTicket",
     "DeleteTicket",
     "ControlOutcome",
-    "GetOutcomeGrant",
-    "SetOutcomeGrant",
     "ListBotInbox",
     "ListBotTasks",
     "GetBotTask",

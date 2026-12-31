@@ -740,8 +740,7 @@
       "send_hint": "{key} 发送",
       "submit": "发送",
       "sending": "发送中…",
-      "failed": "未发送"
-,
+      "failed": "未发送",
       "mark": "标记",
       "mark_hint": "针对所选内容写评论",
       "send_failed": "标记未发送"
@@ -4592,13 +4591,6 @@
       "report_merge_window_hint": "同一 Issue 在窗口内的重复事件只发一次。",
       "report_policy": "事件上报策略",
       "report_policy_hint": "哪些 Issue 事件会唤醒前台模型，以及重复事件如何合并。",
-      "outcome_grant": "结果自动化授权",
-      "outcome_grant_hint": "允许这个项目核验结果，并可按选择修复普通阻塞。每次有效期一小时。",
-      "outcome_grant_saved": "结果自动化授权已更新",
-      "outcome_grant_failed": "结果自动化授权更新失败",
-      "outcome_mode_observe": "只观察",
-      "outcome_mode_repair-conflicts": "修复冲突",
-      "outcome_mode_repair-checks": "修复失败的检查",
       "report_silent_progress": "静默进度",
       "report_silent_progress_hint": "开工与普通进度只更新任务板，不唤醒前台模型。",
       "report_wake_done": "完成时唤醒",
@@ -4609,7 +4601,10 @@
       "report_wake_waiting_hint": "Issue 等待用户决策时触发一次事件回合。",
       "report_policy_open": "上报策略",
       "memory_last_used": "上次召回 {at} · {reason}",
-      "memory_last_used_plain": "上次召回 {at}"
+      "memory_last_used_plain": "上次召回 {at}",
+      "group_merge": "交付",
+      "auto_merge_pr": "允许自动合并 PR",
+      "auto_merge_pr_hint": "开启后，PR 有冲突会自动派 worker 解决；可合并前先由 LLM 判断风险，无风险才自动合并，有风险会先告知你。"
     },
     "tickets_row": "Issues",
     "tasks": {

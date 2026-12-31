@@ -508,6 +508,11 @@ pub struct BotPolicy {
     /// Optional LLM heartbeat: periodic whole-board summary and suggestions.
     #[serde(default)]
     pub heartbeat: HeartbeatPolicy,
+    /// Allow this Bot to auto-merge verified pull requests: resolve conflicts by
+    /// sending the original worker back to work, then merge with `gh pr merge
+    /// --merge` once an LLM risk check finds nothing to flag. Off by default.
+    #[serde(default)]
+    pub auto_merge_pr: bool,
 }
 
 /// Default quiet window between progress reports for the same ticket.
@@ -661,6 +666,7 @@ impl Default for BotPolicy {
             context_rotate_percent: DEFAULT_CONTEXT_ROTATE_PERCENT,
             report_policy: ReportPolicy::default(),
             heartbeat: HeartbeatPolicy::default(),
+            auto_merge_pr: false,
         }
     }
 }
@@ -1050,27 +1056,6 @@ pub struct Ticket {
     /// still in the ledger. Archiving never changes the status.
     #[serde(default)]
     pub archived: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum OutcomeAutomation {
-    Observe,
-    RepairConflicts,
-    RepairChecks,
-    RepairBlockers,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OutcomeGrant {
-    pub bot_id: String,
-    pub space_id: String,
-    pub repository: String,
-    pub base_branch: String,
-    pub mode: OutcomeAutomation,
-    pub revision: u64,
-    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

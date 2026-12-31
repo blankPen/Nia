@@ -207,6 +207,22 @@ fn raise_open_files() {
     }
 }
 
+/// The `.app` bundle this launch is running from, when it is the installed
+/// app rather than a trial copy (`NIA_INSTALLED_AT`) or a dev build. The
+/// local-signing migration runs only on it.
+#[cfg(target_os = "macos")]
+fn installed_app_bundle() -> Option<std::path::PathBuf> {
+    if std::env::var_os(nia_update::INSTALLED_AT_ENV).is_some() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors().find_map(|ancestor| {
+        (ancestor.extension().is_some_and(|ext| ext == "app")
+            && exe.starts_with(ancestor.join("Contents").join("MacOS")))
+        .then(|| ancestor.to_path_buf())
+    })
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(unix)]
     raise_open_files();
@@ -277,6 +293,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             nia_cli::Launch::Window { open_url: url, safe_mode } => {
                 open_url = url;
+                // A release downloaded from the web is ad-hoc signed, so every
+                // update changes its designated requirement and macOS asks for
+                // Screen Recording, Accessibility and Microphone again. On the
+                // first launch replace this bundle with a copy re-signed with
+                // this Mac's local identity (crates/update `signing`) and start
+                // over: from then on every update is re-signed the same way and
+                // the grants stick.
+                #[cfg(target_os = "macos")]
+                if let Some(bundle) = installed_app_bundle() {
+                    match nia_update::signing::migrate_bundle_to_local_signing(&bundle) {
+                        Ok(true) => {
+                            eprintln!(
+                                "nia-zgx: re-signed {} with this Mac's local identity; relaunching",
+                                bundle.display()
+                            );
+                            relaunch::respawn();
+                            return Ok(());
+                        }
+                        Ok(false) => {}
+                        Err(err) => eprintln!("nia-zgx: local signing: {err:#}"),
+                    }
+                }
                 // Nia's own interface (src/plugins/preview.rs safe mode):
                 // as Alt (⌥) held as it opens.
                 if safe_mode {
