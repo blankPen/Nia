@@ -1,6 +1,7 @@
 local ds = require("@ds")
 local bots = require("@account/bots")
 local open_worker = require("@app/screens/bots/open_worker")
+local pr_tag = require("@app/screens/bots/pr_tag")
 
 local M = {}
 
@@ -128,6 +129,9 @@ function M.new(scope: string): any
 				error = error_key:get(),
 				manual = manual_open:get(),
 				manualError = manual_error:get(),
+				-- (The list's latest row for this ticket, so its pull
+				-- request state follows the same rows the list shows.)
+				tickets = bots.tickets_now:get().tickets or {},
 			} }
 		end)
 		return ds.Dialog {
@@ -137,7 +141,23 @@ function M.new(scope: string): any
 			ui.each(values, function(value: any): Node
 				local summary = value.summary
 				local reply = value.reply
+				for _, row in value.tickets do
+					if summary and row.id == summary.id then
+						summary = row
+						break
+					end
+				end
 				local ticket = if reply then (reply.ticket or reply) else summary
+				local pr_view = {
+					id = if ticket then ticket.id else "",
+					pullRequest = (summary and summary.pullRequest)
+						or (ticket and ticket.pullRequest)
+						or (ticket and ticket.result and ticket.result.pullRequest)
+						or (reply and reply.delivery and reply.delivery.pullRequest),
+					pullRequestState = (summary and summary.pullRequestState)
+						or (ticket and ticket.pullRequestState),
+				}
+				local pr_url, pr_label, pr_number = pr_tag.of(pr_view)
 				local outcome = reply and reply.view and reply.view.outcome
 				local display = reply and reply.outcomeDisplay
 				local evidence = outcome and outcome.evidence
@@ -155,6 +175,16 @@ function M.new(scope: string): any
 				return ui.column {
 					gap = "$space.2",
 					ds.Text { if ticket then `{ticket.id} · {ticket.title}` else "", style = "body" },
+					if pr_url and pr_label
+						then ui.row {
+							shrink = 0,
+							items = "center",
+							pr_tag.chip(pr_view, pr_url, pr_label, pr_number, {
+								id_prefix = "bots-ticket-pr",
+								class = "bot-ticket-pr",
+							}),
+						}
+						else nil,
 					if display and display.statusKey then ds.Text { ui.t(display.statusKey):get(), tone = "secondary" } else nil,
 					if ticket and ticket.doneMeans and ticket.doneMeans ~= "" then ds.Text { ticket.doneMeans, style = "body", wrap = true } else nil,
 					if outcome and outcome.nextStep then ds.Text { outcome.nextStep, tone = "secondary", wrap = true } else nil,
