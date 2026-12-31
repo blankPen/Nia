@@ -442,3 +442,60 @@ test("waiting on external checks is its own read-only group and opens outcome de
 	expect(app:tree()).to_contain("Waiting on external checks")
 	expect(app:error()).to_be(nil)
 end)
+
+test("a Bot's main chat keeps one Tasks tab, migrated and deduplicated across opens", function()
+	local app = open()
+	local function tabs(): { any }
+		return ((app:state("panel_sessions") :: any)["chat:a1"] or {}).tabs or {}
+	end
+	local function tasks_tabs(): { any }
+		local out = {}
+		for _, tab in tabs() do
+			if tab.kind == "tasks" then
+				table.insert(out, tab)
+			end
+		end
+		return out
+	end
+	local function rebuild_panel()
+		local n = ((app:state("shell_boundary_generations") :: any) or {})["@app/screens/panel"] or 0
+		app:set_state("shell_boundary_generations", { ["@app/screens/panel"] = n + 1 })
+		app:frames(30)
+	end
+	local found = tasks_tabs()
+	expect(#found).to_be(1)
+	expect(found[1].bot).to_be("bot-main")
+	-- Reopening the panel finds the same tabs, never another Tasks.
+	rebuild_panel()
+	found = tasks_tabs()
+	expect(#found).to_be(1)
+	expect(found[1].bot).to_be("bot-main")
+
+	-- A panel saved by an older build: its Tasks tabs carry no Bot (and a
+	-- second copy had already been added). Opening it collapses them to one,
+	-- claiming it for the Bot.
+	local sessions = table.clone(app:state("panel_sessions") :: any)
+	local old = sessions["chat:a1"]
+	local old_tabs = {}
+	for _, tab in old.tabs do
+		if tab.kind ~= "tasks" then
+			table.insert(old_tabs, tab)
+		end
+	end
+	table.insert(old_tabs, { id = "tab900", kind = "tasks" })
+	table.insert(old_tabs, { id = "tab901", kind = "tasks" })
+	sessions["chat:a1"] = {
+		tabs = old_tabs,
+		active = "tab901",
+		visited = { "tab901", "tab900", old.active or old_tabs[1].id },
+	}
+	app:set_state("panel_sessions", sessions)
+	rebuild_panel()
+	found = tasks_tabs()
+	expect(#found).to_be(1)
+	expect(found[1].id).to_be("tab900")
+	expect(found[1].bot).to_be("bot-main")
+	expect((app:state("panel_sessions") :: any)["chat:a1"].active).to_be("tab900")
+	expect(#tabs()).to_be(#old_tabs - 1)
+	expect(app:error()).to_be(nil)
+end)
