@@ -20,6 +20,10 @@ pub const BOT_REQUEST_GET: &str = "bot_request_get";
 pub const BOT_REQUEST_PLAN: &str = "bot_request_plan";
 pub const BOT_REQUEST_MATERIALIZE: &str = "bot_request_materialize";
 pub const BOT_HEARTBEAT_SUBMIT: &str = "bot_heartbeat_submit";
+pub const BOT_SKILL_LIST: &str = "bot_skill_list";
+pub const BOT_SKILL_READ: &str = "bot_skill_read";
+pub const BOT_SKILL_INSTALL: &str = "bot_skill_install";
+pub const BOT_ASK_QUESTION: &str = "bot_ask_question";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
@@ -57,7 +61,7 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_REQUEST_PLAN,
-            "首次且唯一一次为当前已接收请求提交结构化条目列表。每个条目写目标、范围、项目、验收条件和逐字原文引用。第一次被接受后，重试只能读回同一条目，不会重新编号。",
+            "首次且唯一一次为当前已接收请求提交结构化条目列表。每个条目写你理解到的目标、范围、项目（别名或 spaceId）、验收条件；sourceRef 是可选的定位线索（原话片段或转述），缺失或不逐字匹配都不阻塞。第一次被接受后，重试只能读回同一条目，不会重新编号。",
             json!({
                 "type": "object",
                 "properties": {
@@ -69,13 +73,13 @@ pub fn bot_tools() -> Vec<ToolSpec> {
                             "properties": {
                                 "goal": { "type": "string" },
                                 "scope": { "type": "string" },
-                                "project": { "type": "string" },
+                                "project": { "type": "string", "description": "项目别名或 spaceId" },
                                 "acceptance": { "type": "string" },
-                                "sourceRef": { "type": "string" },
+                                "sourceRef": { "type": "string", "description": "可选定位线索：用户原话片段（本轮或更早）或 Bot 的转述" },
                                 "branchSlug": { "type": "string" },
                                 "completionPolicy": { "type": "string", "enum": ["worker-report", "verified-pull-request"], "description": "用户要求交付已验证、无需合并的 GitHub PR 时选 verified-pull-request：需要独立工作树和明确验收条件。仅调查、只读或普通执行选 worker-report。" }
                             },
-                            "required": ["goal", "scope", "project", "acceptance", "sourceRef"],
+                            "required": ["goal", "scope", "project", "acceptance"],
                             "additionalProperties": false
                         }
                     }
@@ -96,24 +100,24 @@ pub fn bot_tools() -> Vec<ToolSpec> {
         ),
         spec(
             BOT_TICKET_CREATE,
-            "把用户明确要求的执行任务开成后台 Issue。request 必须逐字引用本轮用户原话（完整原文，保留所有限制和否定）。",
+            "把用户明确要求的执行任务开成后台 Issue。用 title/brief/doneMeans 写清你理解到的需求（包括承接上一轮的指代），request 只是可选定位线索：可以引用本轮或更早的用户原话，也可以写转述，缺省时引擎用本轮用户消息；都会记下本轮消息与 requestId 作为溯源。",
             json!({
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "description": "简短标题" },
-                    "request": { "type": "string", "description": "本轮用户完整原话，逐字复制" },
+                    "request": { "type": "string", "description": "可选定位线索：用户原话片段或转述，不要求逐字" },
                     "project": { "type": "string", "description": "项目别名或 spaceId" },
                     "brief": { "type": "string", "description": "背景与拆解（不含新要求）" },
                     "doneMeans": { "type": "string", "description": "可检查的验收条件" },
                     "branchSlug": { "type": "string", "description": "简短的英文 kebab-case 分支名" },
                     "completionPolicy": { "type": "string", "enum": ["worker-report", "verified-pull-request"], "description": "用户要求交付已验证、无需合并的 GitHub PR 时选 verified-pull-request：用独立工作树，PR 必须非草稿、无冲突，当前提交 CI 通过。不用于合并、发布或仅分析。" }
                 },
-                "required": ["title", "request", "project"]
+                "required": ["title", "project"]
             }),
         ),
         spec(
             BOT_TICKET_UPDATE,
-            "更新 Issue：状态流转与结果回填是 Bot 自己的决定，无本轮用户原话的轮次（worker 回报、巡检）也可调用。任意状态可流转到任意状态，包括把已完成/已取消的 Issue 重新设为 running（继续观察 worker）或 todo（重新排队派单）。补充待办的 Issue 用 title/brief/doneMeans。waiting 需要 note；done 需要满足 completionPolicy 的 result。取消用 bot_ticket_cancel。",
+            "更新 Issue：状态流转与结果回填是 Bot 自己的决定，无本轮用户原话的轮次（worker 回报、巡检）也可调用。任意状态可流转到任意状态，包括把已完成/已取消的 Issue 重新设为 running（继续观察 worker）或 todo（重新排队派单）。补充待办的 Issue 用 title/brief/doneMeans。waiting 需要 note；done 需要满足 completionPolicy 的 result。核验型工单（verified-pull-request）默认由引擎自动验收；只有用户本轮明确要求人工收口时才可用 status=done 手工完成，request 必须逐字引用本轮用户完整原话，引擎会合并现有 PR 证据并在 result 标记 manualConfirmation=true、userInstruction=用户原话，不计为 CI 通过或已合并。取消用 bot_ticket_cancel。",
             json!({
                 "type": "object",
                 "properties": {
@@ -126,10 +130,10 @@ pub fn bot_tools() -> Vec<ToolSpec> {
                     "title": { "type": "string" },
                     "brief": { "type": "string" },
                     "doneMeans": { "type": "string" },
-                    "request": { "type": "string", "description": "可选：本轮用户原文引用，给了且本轮有用户原话时核对" },
+                    "request": { "type": "string", "description": "可选：本轮用户原文引用，给了且本轮有用户原话时核对。核验型工单人工完成时必填，且必须逐字引用本轮用户完整原话" },
                     "result": {
                         "type": "object",
-                        "description": "结果证据：随 done 一起写入，或单独回填",
+                        "description": "结果证据：随 done 一起写入，或单独回填。核验型工单人工完成时可省略，引擎会沿用现有 PR 证据并强制标记 manualConfirmation 与 userInstruction，ciPassed/merged 恒为 false",
                         "properties": {
                             "summary": { "type": "string", "description": "做了什么、是否有效" },
                             "changedFiles": { "type": "array", "items": { "type": "string" } },
@@ -296,6 +300,58 @@ pub fn bot_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["silent", "summary"]
+            }),
+        ),
+        spec(
+            BOT_SKILL_LIST,
+            "列出 Bot 自己安装的 skill（Bot 文件夹 .agents/skills 与 .claude/skills 下的 SKILL.md），返回名称、说明、是否允许模型主动使用以及附带资源文件。只读。",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        ),
+        spec(
+            BOT_SKILL_READ,
+            "读取 Bot 自己某个 skill 的完整说明正文（去掉 frontmatter）。仅当用户消息以 /<名称> 显式调用，或该 skill 允许模型主动使用时才读；设置了 disable-model-invocation 的 skill 只能在用户 /<名称> 调用时使用，不要去读它。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "skill 名称（bot_skill_list 返回的 name）" }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+        ),
+        spec(
+            BOT_SKILL_INSTALL,
+            "把用户指定的 skill 安装到 Bot 自己的文件夹（.agents/skills/<名称>/ 为源，同时镜像到 .claude/skills/<名称>/），已有同名 skill 会被替换。只应在用户本轮明确要求安装某个 skill 时调用，request 必须逐字引用本轮用户原话。source 可以是 owner/repo、https://github.com/owner/repo[/tree/<ref>[/<子路径>]]、其他 git 地址或本机目录；仓库里有多个 skill 或 SKILL.md 在子目录（如 skills/<名称>）时用 skill 指定名称。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string", "description": "skill 来源：owner/repo、GitHub 或 git 链接、本机目录" },
+                    "skill": { "type": "string", "description": "要安装的 skill 名称（可选；仓库只有一个或来源本身就是 skill 目录时省略）" },
+                    "rev": { "type": "string", "description": "分支、tag 或提交（可选）" },
+                    "request": { "type": "string", "description": "本轮用户完整原话，逐字复制" }
+                },
+                "required": ["source", "request"],
+                "additionalProperties": false
+            }),
+        ),
+        spec(
+            BOT_ASK_QUESTION,
+            "向用户提问并把选项显示在会话的问题浮层里：一个问题 + 2~3 个互斥选项（可多选；用户也可以直接键入自己的回答）。只在确实需要用户拍板、且有明确互相排斥的选项时使用（例如合并/不合并、在几个实现方案里选一个、普通问答里让用户挑一项）；能直接回答、已有明确授权或只是汇报时不要为了走流程而提问。调用后工具会停在那里等待用户点选或键入；用户的回答会作为工具结果返回给你，同时就是用户本轮的明确输入——只按所选选项声明的动作继续，不能外推（例如选了「合并 PR」不等于授权发布）。绝不要自己替用户回答、把提问当成已批准，也不要在用户还没回答时重复提问。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "description": "需要用户决定的问题，一句话说清；要授权动作时写清范围" },
+                    "header": { "type": "string", "description": "可选短标题，例如「合并确认」" },
+                    "options": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 3,
+                        "items": { "type": "string", "description": "选项文字（也代表选它就声明的那件事，例如「合并 PR」）" }
+                    },
+                    "multiSelect": { "type": "boolean", "description": "是否可多选，默认 false（单选）" }
+                },
+                "required": ["question", "options"],
+                "additionalProperties": false
             }),
         ),
     ]

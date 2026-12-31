@@ -181,8 +181,9 @@ pub fn reconcile(deps: &BotDeps) {
         }
     };
     let mut changed = false;
-    for ticket in tickets {
-        if super::verified::enabled(&ticket) {
+    let mut changed_tickets: Vec<String> = Vec::new();
+    for ticket in &tickets {
+        if super::verified::enabled(ticket) {
             continue;
         }
         let local_merged = !ticket.status.is_closed()
@@ -190,14 +191,18 @@ pub fn reconcile(deps: &BotDeps) {
                 .result
                 .as_ref()
                 .and_then(|result| result.pull_request.as_deref())
-                .is_some_and(|url| pr_merged_evidence(deps, &ticket, url));
-        let worker_active = crate::bot::binder::worker_is_active(deps, &ticket);
-        if reconcile_ticket(deps.bot.store(), &ticket, local_merged, worker_active) {
+                .is_some_and(|url| pr_merged_evidence(deps, ticket, url));
+        let worker_active = crate::bot::binder::worker_is_active(deps, ticket);
+        if reconcile_ticket(deps.bot.store(), ticket, local_merged, worker_active) {
             changed = true;
+            changed_tickets.push(ticket.id.clone());
         }
     }
     if changed {
         deps.bot.notify();
+        crate::activity::info("bot", "reconcile.done", format!("状态核对更新了 {} 个工单", changed_tickets.len()))
+            .data(serde_json::json!({"changed": changed_tickets}))
+            .emit();
     }
 }
 
@@ -336,7 +341,7 @@ pub(crate) fn reconcile_ticket_status(
     }
     let need = nia_bot::state::pr_review_need(Some(pull_request), merged);
     store
-        .set_ticket_status(&ticket.id, TicketStatus::Waiting, Some(need), "auto")
+        .set_current_ticket_status(ticket, TicketStatus::Waiting, Some(need), "auto")
         .is_ok()
 }
 
@@ -423,7 +428,9 @@ pub fn apply_delivery_event(
             // The delivery observation requests another round; fail the
             // current attempt and let the scheduler continue in the same
             // worker. A worker that is still executing is never disturbed.
-            let _ = crate::bot::dispatch::note_worker_failure(deps, &ticket.id, &event.summary);
+            let _ = crate::bot::dispatch::note_worker_failure(
+                deps, &ticket.id, ticket.worker_chat_id.as_deref(), None, &event.summary,
+            );
             action = format!(
                 "已自动在同一 worker 会话续作修复（第 {} 次）",
                 ticket.attempt.saturating_add(1)

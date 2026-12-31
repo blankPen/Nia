@@ -379,10 +379,10 @@ pub fn project(
             outcome: None,
         };
     }
+
     // 2b. A newly created ticket is claimed into Running before its worker
     // chat exists. It is already running on the board; only a queued ticket
-    // counts as todo without a worker. Other open tickets still missing their
-    // worker keep the old fallback below.
+    // counts as todo without a worker.
     if ticket.worker_chat_id.is_none()
         && ticket.status == TicketStatus::Running
         && ticket.control_stage == ControlStage::Open
@@ -404,24 +404,6 @@ pub fn project(
             outcome: None,
         };
     }
-    if ticket.worker_chat_id.is_none() {
-        let mut queued = ticket.clone();
-        queued.status = TicketStatus::Todo;
-        queued.control_stage = ControlStage::Queued;
-        queued.need = None;
-        queued.paused = false;
-        queued.review_pending = false;
-        return TicketView {
-            status: TicketStatus::Todo,
-            control_stage: ControlStage::Queued,
-            need: None,
-            review_pending: false,
-            worker,
-            result_revision: ticket.result_revision,
-            ticket: queued,
-            outcome: None,
-        };
-    }
 
     let prev_review = ticket.review_pending
         || ticket
@@ -432,6 +414,11 @@ pub fn project(
 
     // 3/4/5/6: open.
     let Some(fact) = session else {
+        if ticket.status == TicketStatus::Waiting
+            && let Some(need) = ticket.need.as_ref()
+        {
+            return policy_wait(ticket, need.clone());
+        }
         // Rule 6: a session we cannot see is not "running".
         let need = Need {
             kind: NeedKind::Unblock,
@@ -512,6 +499,16 @@ pub fn project(
             ticket: running,
             outcome: None,
         };
+    }
+
+    if ticket.status == TicketStatus::Waiting
+        && let Some(need) = ticket.need.as_ref().filter(|need| {
+            need.source == NeedSource::Policy && !need.note.trim().is_empty()
+        })
+    {
+        let mut view = policy_wait(ticket, need.clone());
+        view.worker = worker;
+        return view;
     }
 
     // Idle / errored / ended.
@@ -672,13 +669,12 @@ mod tests {
         assert_eq!(view.control_stage, ControlStage::Open);
         assert!(view.need.is_none());
         assert!(view.worker.is_none());
-        // An open ticket missing its worker after it had one keeps the old
-        // fallback (closed/recovered paths use that to return to todo).
+        // An open ticket missing its worker that is no longer running does
+        // not pass for a fresh claim.
         let mut waiting = fresh;
         waiting.status = TicketStatus::Waiting;
         let view = project(&waiting, None, None);
-        assert_eq!(view.status, TicketStatus::Todo);
-        assert_eq!(view.control_stage, ControlStage::Queued);
+        assert_eq!(view.status, TicketStatus::Waiting);
     }
 
     #[test]
@@ -712,6 +708,23 @@ mod tests {
         let view = project(&t, Some(&fact), None);
         assert_eq!(view.status, TicketStatus::Waiting);
         assert_eq!(view.need.unwrap().kind, NeedKind::Approval);
+    }
+
+    #[test]
+    fn an_idle_worker_with_an_old_result_does_not_clear_a_policy_wait() {
+        let mut waiting = ticket();
+        waiting.status = TicketStatus::Waiting;
+        waiting.result = Some(result("old turn reported completion"));
+        let gate = Need {
+            kind: NeedKind::Input,
+            source: NeedSource::Policy,
+            note: "等人决定是否接受旧结果".into(),
+            ..Default::default()
+        };
+        waiting.need = Some(gate.clone());
+        let view = project(&waiting, Some(&idle()), None);
+        assert_eq!(view.status, TicketStatus::Waiting);
+        assert_eq!(view.need, Some(gate));
     }
 
     #[test]

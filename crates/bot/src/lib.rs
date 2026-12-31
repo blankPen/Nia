@@ -24,8 +24,12 @@ pub mod model;
 pub mod memory;
 pub mod projection;
 pub mod memory_index;
+pub mod skills;
 pub mod state;
 pub mod store;
+pub mod skill;
+
+pub const MAX_REPAIR_ATTEMPTS_PER_GOAL: u32 = 2;
 
 pub use channel::{AttachmentRef, ChannelBinding, ChannelCapabilities, ChannelKind, ChannelMode, ChannelReplyRoute,
     ChannelSession, ChannelTurn, ChannelUser, InboundEvent, OutboxItem, OutboundCard, OutboundChoice,
@@ -34,7 +38,7 @@ pub use delivery::{DeliveryEvent, DeliveryRecord, DeliveryStage};
 pub use memory::{MemoryCandidate, MemoryKind, MemoryMeta, MemoryReview, TaskSummaryRecord};
 pub use memory_index::{IndexedMemory, MemoryIndex, RecalledMemory, RecallMeta, RecallOptions, estimate_tokens as estimate_memory_tokens, memory_id, render_recalled, tokenize};
 
-pub use completion::{check_completion, is_human_actor};
+pub use completion::{check_completion, is_human_actor, manual_verified_result};
 pub use files::{
     BotFiles, FileError, HistoryEntry, MemoryLine, agent_guide_template, bot_guide_template,
     soul_template, worker_guide_template,
@@ -47,14 +51,15 @@ pub use model::{
     ControlStage, HeartbeatPolicy, HeartbeatResult, HeartbeatRun, HeartbeatSuggestion, InboxItem,
     Need, NeedKind, NeedSource, NewBotTask, NewTicket, ProjectBinding, ReportPolicy,
     StoredSuggestion, SuggestionAction, Ticket, TicketCompletionPolicy, TicketEvent, TicketResult,
-    TicketStatus, TicketSummary, TicketView, WorkerSnapshot, WorkerView, WorktreeRef,
+    TicketStatus, TicketSummary, TicketView, VerifyRetryState, VerifyRetryUpdate,
+    WorkerSnapshot, WorkerView, WorktreeRef,
     DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_MAX_CONCURRENT_TICKETS, DEFAULT_PROGRESS_QUIET_MS,
-    MAX_CONCURRENT_TICKETS_LIMIT,
 };
 pub use projection::{SessionFact, TicketProjection, completion_met, project};
 pub use state::{TicketAction, TransitionError, MAX_ATTEMPTS};
 pub use store::{
-    BotStore, BotWorktree, DispatchLease, Recovery, StoreError, DISPATCH_CLAIMED,
+    BotStore, BotWorktree, DispatchLease, MergeReviewClaim, MergeReviewRecord, Recovery, StoreError, DISPATCH_CLAIMED,
     DISPATCH_DISPATCHED, DISPATCH_FAILED, DISPATCH_FINISHED, DISPATCH_LOST, DISPATCH_RELEASED,
     WORKTREE_ACTIVE, WORKTREE_CLEANED, WORKTREE_PENDING_CLEANUP, ticket_intent,
+    NewScheduledRun, NewScheduledTask, ScheduledTaskPatch,
 };

@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::collections::HashMap;
 use chrono::{Duration as ChronoDuration, Utc};
 use futures::StreamExt;
+use nia_proto::bot::TicketStatus;
 use std::hash::{Hash, Hasher};
 
 use tokio_util::sync::CancellationToken;
@@ -70,12 +71,18 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
     // Recover and reconcile before accepting the next scheduler pass.
     // This is the restart boundary that prevents duplicate workers.
     super::lease::recover_stale(deps.bot.store(), deps.bot.owner());
+    recover_outcome_receipts(&deps);
     super::reconcile::reconcile(&deps);
     restore_watchers(&deps);
     super::tasks::restore_watchers(&deps);
+    super::scheduled::restore_watchers(&deps);
     ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
     scheduler::dispatch_queued(&deps).await;
+    super::reporter::flush_task_notices(&deps).await;
     super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
+    crate::activity::info("bot", "supervisor.started", "BOT 后台监督器已启动，完成启动恢复与首轮调度")
+        .data(supervisor_snapshot(&deps))
+        .emit();
     let mut ticker = tokio::time::interval(RECONCILE_INTERVAL);
     let mut tickets_changed = deps.bot.watch_tickets();
     // 启动时先整理一次，之后每 30 分钟一次；放到后台任务里不阻塞首轮调度。
@@ -109,18 +116,74 @@ async fn run(deps: BotDeps, cancel: CancellationToken) {
                 scheduler::dispatch_queued(&deps).await;
                 monitor_workers(&deps, &mut nudged_at).await;
                 super::heartbeat::maybe_run(&deps).await;
+                super::scheduled::tick(&deps).await;
                 ensure_delivery_watchers(&deps, &mut delivery_watchers, &verified_slots);
                 super::verified::flush_notices(&deps).await;
+                super::reporter::flush_task_notices(&deps).await;
                 super::outbox::flush(deps.bot.store(), &deps.channels, &deps.doc_host).await;
+                crate::activity::info("bot", "supervisor.tick", "BOT 后台巡检完成")
+                    .data(supervisor_snapshot(&deps))
+                    .emit();
             }
         }
     }
+    crate::activity::info("bot", "supervisor.stopped", "BOT 后台监督器已停止").emit();
     // Dropping the handles only detaches the watchers; abort them and await
     // their cancellation so no task keeps holding `deps` (and `doc_host`)
     // once shutdown returns.
     for (_, watcher) in delivery_watchers {
         watcher.abort();
         let _ = watcher.await;
+    }
+}
+
+/// Counts of tickets by status for the periodic supervisor heartbeat log.
+fn supervisor_snapshot(deps: &BotDeps) -> serde_json::Value {
+    let store = deps.bot.store();
+    let tickets = store.all_tickets().unwrap_or_default();
+    let mut running = 0usize;
+    let mut queued = 0usize;
+    let mut waiting_for_person = 0usize;
+    for ticket in &tickets {
+        if ticket.status.is_closed() {
+            continue;
+        }
+        match ticket.status {
+            nia_proto::bot::TicketStatus::Running => running += 1,
+            nia_proto::bot::TicketStatus::Todo => queued += 1,
+            _ => waiting_for_person += 1,
+        }
+    }
+    let due_outbox = store.due_outbox(Utc::now(), 64).map(|items| items.len()).unwrap_or(0);
+    // Verified tickets whose automatic retrying stopped and now wait for a
+    // person; surfaced in every patrol tick so they are never silently stuck.
+    let verified_awaiting_person = tickets
+        .iter()
+        .filter(|ticket| super::verified::awaiting_person(ticket))
+        .map(|ticket| ticket.id.clone())
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "tickets": tickets.iter().filter(|t| !t.status.is_closed()).count(),
+        "running": running,
+        "queued": queued,
+        "waiting": waiting_for_person,
+        "verifiedAwaitingPerson": verified_awaiting_person,
+        "dueOutbox": due_outbox,
+        "owner": deps.bot.owner(),
+    })
+}
+
+pub(super) fn recover_outcome_receipts(deps: &BotDeps) {
+    let Ok(pending) = deps.bot.store().pending_outcome_receipts() else { return; };
+    for (attempt_key, chat_id, message_id) in pending {
+        let recorded = deps.doc_host.outcome_wake_recorded(&chat_id, &message_id).unwrap_or(false);
+        if recorded && deps.bot.store().confirm_outcome_receipt(&attempt_key).unwrap_or(false) {
+            tracing::info!(target: "nia::bot", %attempt_key, "outcome action wake is in the transcript; follow it instead of resending");
+            crate::activity::info("bot", "outcome.recovered", "已确认上一轮动作结果写入会话，未重复发送")
+                .chat(chat_id.clone())
+                .data(serde_json::json!({"attemptKey": attempt_key, "messageId": message_id}))
+                .emit();
+        }
     }
 }
 
@@ -132,8 +195,16 @@ async fn start_enabled_channels(deps: &BotDeps) {
             {
                 tracing::warn!(target: "nia::bot", bot = %bot.id, %error, "Channel session unavailable");
             }
+            let binding_id = binding.id.clone();
+            let binding_bot = binding.bot_id.clone();
             if let Err(error) = deps.channels.start_binding(binding).await {
                 tracing::warn!(target: "nia::bot", %error, "channel startup failed");
+                crate::activity::error("bot", "channel.start_failed", format!("渠道绑定 {binding_id} 启动失败：{}", crate::activity::truncate_chars(&error.to_string(), 140)))
+                    .bot(binding_bot)
+                    .ok(false)
+                    .error(error.to_string())
+                    .data(serde_json::json!({"bindingId": binding_id}))
+                    .emit();
             }
         }
     }
@@ -161,6 +232,16 @@ fn ensure_delivery_watchers(
         if watchers.contains_key(&ticket.id) { continue; }
         let deps = deps.clone();
         let ticket_id = ticket.id.clone();
+        crate::activity::info("bot", "watcher.started", format!("为工单 {} 启动交付监视器", ticket.id))
+            .bot(ticket.bot_id.clone())
+            .ticket(ticket.id.clone())
+            .chat(ticket.worker_chat_id.clone().unwrap_or_default())
+            .data(serde_json::json!({
+                "kind": if super::verified::enabled(&ticket) { "verified" } else { "branch" },
+                "worktree": ticket.worktree.as_ref().map(|w| w.path.clone()),
+                "branch": ticket.worktree.as_ref().map(|w| w.branch.clone()),
+            }))
+            .emit();
         if super::verified::enabled(&ticket) {
             watchers.insert(ticket.id, tokio::spawn(super::verified::watch(
                 deps, ticket_id, verified_slots.clone(),
@@ -174,6 +255,11 @@ fn ensure_delivery_watchers(
                 Ok(stream) => stream,
                 Err(error) => {
                     tracing::debug!(target: "nia::bot", %ticket_id, %error, "delivery watcher unavailable");
+                    crate::activity::warn("bot", "watcher.unavailable", format!("工单 {ticket_id} 的交付监视器不可用：{}", crate::activity::truncate_chars(&error.to_string(), 120)))
+                        .ticket(ticket_id.clone())
+                        .ok(false)
+                        .error(error.to_string())
+                        .emit();
                     return;
                 }
             };
@@ -182,6 +268,12 @@ fn ensure_delivery_watchers(
                 for event in delivery_events_from_status(previous.clone(), &ticket_id, &status) {
                     if let Err(error) = super::reconcile::apply_delivery_event(&deps, &event) {
                         tracing::warn!(target: "nia::bot", %ticket_id, %error, "delivery watcher event failed");
+                        crate::activity::error("bot", "watcher.event_failed", format!("处理工单 {ticket_id} 的交付事件 {} 失败：{}", event.kind, crate::activity::truncate_chars(&error.to_string(), 120)))
+                            .ticket(ticket_id.clone())
+                            .ok(false)
+                            .error(error.to_string())
+                            .data(serde_json::json!({"eventKind": event.kind, "eventId": event.event_id}))
+                            .emit();
                     }
                 }
             }
@@ -263,15 +355,20 @@ async fn monitor_workers(
     let now = Utc::now();
     let Ok(dispatches) = deps.bot.store().live_dispatches() else { return; };
     for dispatch in dispatches {
-        if deps.bot.store().ticket(&dispatch.ticket_id).ok().flatten().as_ref()
-            .is_some_and(super::verified::enabled)
-        {
+        let Ok(Some(ticket)) = deps.bot.store().ticket(&dispatch.ticket_id) else { continue; };
+        if ticket.paused || ticket.archived || ticket.status != TicketStatus::Running {
             continue;
         }
         let Some(chat_id) = dispatch.worker_chat_id else { continue; };
-        let Some(last_activity) = deps.bot.store().worker_snapshot(&dispatch.ticket_id)
-            .ok().flatten().and_then(|snapshot| snapshot.last_activity_at) else { continue; };
+        let last_activity = deps.bot.store().worker_snapshot(&dispatch.ticket_id)
+            .ok().flatten().and_then(|snapshot| snapshot.last_activity_at)
+            .unwrap_or(ticket.updated_at)
+            .max(ticket.updated_at);
         if now.signed_duration_since(last_activity) < QUIET_NUDGE_AFTER {
+            continue;
+        }
+        if super::verified::enabled(&ticket) {
+            let _ = deps.bot.store().queue_quiet_worker_notice(&dispatch.attempt_key);
             continue;
         }
         if nudged_at.get(&chat_id).is_some_and(|at| now.signed_duration_since(*at) < QUIET_NUDGE_COOLDOWN) {

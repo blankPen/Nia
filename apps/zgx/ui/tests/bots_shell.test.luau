@@ -25,15 +25,14 @@ local function top(app: any, label: string): number
 	error(`no "{label}" in the sidebar`)
 end
 
-test("bots: the tickets' row opens the board, where the chats were", function()
+test("bots: the tickets' row is hidden from the sidebar, the other rows stay", function()
 	local app = open()
-	app:click('#shell-sidebar >> "Issues"')
 	app:frames(20)
-	expect(app:state("shell_route_path")).to_be("/bots/board")
-	-- (The page is there, in the chats' place: the chats themselves are put
-	-- away, not drawn over it.)
-	expect(app:has("#shell-bots")).to_be(true)
-	expect((app:tree("#shell-page"):match("[^\n]+")) :: string).to_contain(" hidden")
+	-- (NIA-100: no "Issues" row in the left panel; its page and route stay.)
+	expect(app:tree(SIDE):find(' button "Issues"', 1, true)).to_be(nil)
+	expect(app:has(".bots-page-row")).to_be(false)
+	expect(top(app, "New chat") > 0).to_be(true)
+	expect(top(app, "Search") > 0).to_be(true)
 end)
 
 test("bots: a Bot is a card above the projects, and its chat is not listed twice", function()

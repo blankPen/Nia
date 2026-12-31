@@ -83,9 +83,10 @@ impl ServiceActor {
 #[derive(Debug, Clone, Default)]
 pub struct CreateTicketParams {
     pub title: String,
-    /// 写进 Issue 的请求原文（主会话路径为整段用户原话）。
+    /// 交给 worker 的请求文本：Bot 理解并转述的需求，或用户原话。
+    /// 主会话路径缺省时由引擎补上本轮用户原话。
     pub request: String,
-    /// 用于原话校验与去重的逐字引用；缺省时就是 `request`。
+    /// 可选定位线索（本轮原话引用或 Bot 的转述），用于去重键；不再逐字校验。
     pub quote: Option<String>,
     pub branch_slug: String,
     pub brief: String,
@@ -96,6 +97,8 @@ pub struct CreateTicketParams {
     pub completion_policy: TicketCompletionPolicy,
     pub requester: String,
     pub event_id: Option<String>,
+    /// 本轮接收记录（bot_requests.id），只用于给新工单留可追溯凭据。
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -212,7 +215,7 @@ fn bind_channel_topic(
         .map_err(|error| error.to_string())
 }
 
-/// 创建 Issue：校验授权与原话、解析项目、同一条消息幂等、入账后触发调度。
+/// 创建 Issue：校验本轮授权、解析项目、同一条消息幂等、记下本轮溯源后触发调度。
 pub fn create_ticket(
     deps: &BotDeps,
     bot: &Bot,
@@ -220,10 +223,28 @@ pub fn create_ticket(
     params: CreateTicketParams,
 ) -> Result<TicketReceipt, String> {
     actor.require_authorized()?;
-    let quote = params.quote.clone().unwrap_or_else(|| params.request.clone());
-    if !actor.is_owner() {
-        actor.verified_quote(Some(&quote))?;
+    if !actor.is_owner() && !actor.has_user_words() {
+        return Err(UNAUTHORIZED.into());
     }
+    // 开单只要求这是带本轮用户消息的已授权回合：Bot 把理解到的需求写进
+    // title/brief/doneMeans 即可，不再要求 request 逐字等于本轮原话。
+    // 原话或转述都只作为可选定位线索与去重键；缺失时退回本轮原话。
+    let request_text = if !actor.is_owner() && params.request.trim().is_empty() {
+        actor.user_text.trim().to_string()
+    } else {
+        params.request.clone()
+    };
+    let quote = params
+        .quote
+        .as_deref()
+        .map(str::trim)
+        .filter(|quote| !quote.is_empty())
+        .or_else(|| {
+            let request = request_text.trim();
+            (!request.is_empty()).then_some(request)
+        })
+        .unwrap_or_else(|| actor.user_text.trim())
+        .to_string();
     let store = deps.bot.store();
     // 重试快路径：同一段引用、同一诉求（标题/brief/验收）的重试只开一张单；
     // 同一段引用下另一个诉求（或同一消息里另一段引用）继续走下面开新单。
@@ -259,7 +280,7 @@ pub fn create_ticket(
         branch_slug: params.branch_slug,
         brief: params.brief,
         done_means: params.done_means,
-        request: params.request,
+        request: request_text,
         project,
         requester: Some(params.requester),
         completion_policy: params.completion_policy,
@@ -270,7 +291,7 @@ pub fn create_ticket(
     {
         return Err("核验 PR 的工单需要独立工作树和明确验收条件。".into());
     }
-    let receipt = if let Some(event_id) = params.event_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+    let stored = if let Some(event_id) = params.event_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
         store
             .create_ticket_with_trigger_and_claim(
                 event_id,
@@ -295,17 +316,46 @@ pub fn create_ticket(
             )
             .map_err(|error| error.to_string())?
     };
-    let ticket = receipt.ticket.clone();
-    let reused = receipt.reused;
-    let direct = receipt.lease.clone();
-    let bound = bind_channel_topic(store, &bot.id, actor, &ticket.id);
-    if !reused {
+    let direct = stored.lease;
+    let receipt = TicketReceipt { ticket: stored.ticket, reused: stored.reused };
+    bind_channel_topic(store, &bot.id, actor, &receipt.ticket.id)?;
+    if !receipt.reused && !actor.is_owner() {
+        // 底线：新工单必须能追溯回本轮用户消息（及接收记录 requestId）。
+        // 写入失败不影响已入账的工单。
+        let provenance = TicketEvent {
+            id: 0,
+            ticket_id: receipt.ticket.id.clone(),
+            at: chrono::Utc::now(),
+            kind: "request".into(),
+            actor: "bot".into(),
+            data: serde_json::json!({
+                "source": actor.source,
+                "messageId": actor.message_id,
+                "requestId": params.request_id,
+                "userWords": actor.user_text.trim(),
+                "quote": quote,
+                "verbatim": actor.user_text.contains(quote.as_str()),
+            }),
+        };
+        if let Err(error) = store.append_event(&provenance) {
+            tracing::warn!(target: "nia::bot", %error, "ticket request provenance was not saved");
+        }
+    }
+    let ticket_trace = super::dispatch::ticket_trace(store, &receipt.ticket.id);
+    crate::activity::info("bot", "ticket.created", "工单已写入账本")
+        .trace(ticket_trace)
+        .bot(&bot.id)
+        .ticket(&receipt.ticket.id)
+        .ok(true)
+        .data(serde_json::json!({"reused": receipt.reused, "source": actor.source}))
+        .emit();
+    if !receipt.reused {
         deps.bot.notify();
         if let Some(lease) = direct {
             // 建单事务里已经占到了并发槽位：直接拿租约去搭 worker，
             // 不经过 todo，也不等下一轮 scheduler。
             let deps = deps.clone();
-            let dispatch_ticket = ticket.clone();
+            let dispatch_ticket = receipt.ticket.clone();
             tokio::spawn(async move {
                 if let Err(error) =
                     crate::bot::dispatch::dispatch_with_lease(&deps, dispatch_ticket, lease).await
@@ -320,8 +370,7 @@ pub fn create_ticket(
             });
         }
     }
-    bound?;
-    Ok(TicketReceipt { ticket, reused })
+    Ok(receipt)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -359,7 +408,43 @@ pub fn update_ticket(
     let text_change = params.title.is_some() || params.brief.is_some() || params.done_means.is_some();
     let moves = params.status.is_some() || params.result.is_some();
     if super::verified::enabled(&ticket) && moves {
-        return Err("核验型工单由引擎记录执行和验收；请使用取消或联系原 worker。".into());
+        if params.status != Some(TicketStatus::Done) {
+            return Err("核验型工单由引擎记录执行和验收；请使用取消或联系原 worker。".into());
+        }
+        // 人工收口：仅在用户本轮明确指示下允许（owner 直接操作或 Bot 带本轮
+        // 完整用户原话），保留现有 PR 证据并标记 manualConfirmation，不视为
+        // CI 通过或已合并。
+        let instruction = if actor.is_owner() {
+            quote
+                .map(str::trim)
+                .filter(|quote| !quote.is_empty())
+                .unwrap_or(nia_bot::completion::MANUAL_CONFIRMATION_FALLBACK)
+                .to_string()
+        } else if actor.has_user_words() {
+            let full = actor.user_text.trim();
+            if quote.map(str::trim) != Some(full) {
+                return Err("核验型工单人工完成需要本轮用户完整原话，请勿截取片段。".into());
+            }
+            full.to_string()
+        } else {
+            return Err(
+                "核验型工单人工完成需要本轮用户明确指示；没有用户原话时只能取消或联系原 worker。"
+                    .into(),
+            );
+        };
+        let mut updated = complete_verified_manually(deps, &ticket, params.result.as_ref(), &instruction)?;
+        if text_change {
+            updated = store
+                .update_ticket_text(
+                    &updated.id,
+                    params.title.as_deref(),
+                    params.brief.as_deref(),
+                    params.done_means.as_deref(),
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        deps.bot.notify();
+        return Ok(updated);
     }
     if params.status == Some(TicketStatus::Cancelled) {
         return Err("取消 Issue 请用 bot_ticket_cancel。".into());
@@ -406,7 +491,7 @@ pub fn update_ticket(
                 None
             };
             updated = store
-                .set_ticket_status(&updated.id, status, need, actor_name)
+                .set_current_ticket_status(&updated, status, need, actor_name)
                 .map_err(|error| error.to_string())?;
             if let Some(result) = result {
                 updated = store
@@ -454,6 +539,31 @@ pub fn update_ticket(
     Ok(updated)
 }
 
+pub(crate) fn complete_verified_manually(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    provided: Option<&TicketResult>,
+    instruction: &str,
+) -> Result<Ticket, String> {
+    if super::binder::worker_is_active(deps, ticket) {
+        return Err("worker 仍在执行，请等待本轮结束或先停止 worker。".into());
+    }
+    let store = deps.bot.store();
+    let delivery_pr = store.delivery_record(&ticket.id)
+        .map_err(|error| error.to_string())?
+        .and_then(|record| record.pull_request);
+    let manual = nia_bot::completion::manual_verified_result(
+        ticket.result.as_ref(),
+        delivery_pr.as_deref(),
+        ticket.worktree.as_ref(),
+        provided,
+        instruction,
+    )?;
+    let completed = store.complete_manual_verified(ticket, &manual).map_err(|error| error.to_string())?;
+    deps.bot.notify();
+    Ok(completed)
+}
+
 pub fn cancel_ticket(
     deps: &BotDeps,
     bot: &Bot,
@@ -476,17 +586,32 @@ pub fn cancel_ticket(
             ticket.status.as_str()
         ));
     }
-    let updated = deps
-        .bot
-        .store()
-        .set_ticket_status(&ticket.id, TicketStatus::Cancelled, None, "bot")
+    let updated = cancel_current_ticket(deps, &ticket, "bot")
         .map_err(|error| error.to_string())?;
-    if super::verified::enabled(&ticket) && let Some(chat_id) = ticket.worker_chat_id {
+    if let Some(chat_id) = updated.worker_chat_id.clone().filter(|chat| !chat.trim().is_empty()) {
         let deps = deps.clone();
         tokio::spawn(async move { let _ = deps.sessions.interrupt(&chat_id).await; });
     }
     deps.bot.notify();
     Ok(updated)
+}
+
+pub(crate) fn cancel_current_ticket(
+    deps: &BotDeps,
+    ticket: &Ticket,
+    actor: &str,
+) -> Result<Ticket, nia_bot::store::StoreError> {
+    let store = deps.bot.store();
+    if super::verified::enabled(ticket) {
+        store.control_outcome(
+            &ticket.id,
+            ticket.goal_revision,
+            ticket.control_revision,
+            nia_proto::bot::OutcomeControl::Cancel,
+        )
+    } else {
+        store.set_current_ticket_status(ticket, TicketStatus::Cancelled, None, actor)
+    }
 }
 
 /// Address a steer message from the Bot's home chat, the way `send_message`
@@ -542,15 +667,17 @@ pub fn steer_ticket(
         instruction
     };
     let ticket = ticket_of(deps, bot, ticket_id)?;
+    if ticket.status.is_closed() {
+        return Err("这张工单已经结束，不能再向原 worker 发指令；需要继续请新开一张工单。".into());
+    }
+    if deps.bot.store().unresolved_outcome_action(ticket_id).map_err(|error| error.to_string())?.is_some() {
+        return Err("先核对上一条自动指令的结果，再给 worker 发新指令。".into());
+    }
     if super::verified::enabled(&ticket)
         && (ticket.status.is_closed() || ticket.paused || !(actor.is_owner() || actor.has_user_words()))
     {
         return Err("这张核验型工单不能自动恢复；暂停后请明确重试，关闭后请新开任务。".into());
     }
-    // Steering is allowed in any state: a waiting ticket (including one
-    // waiting for review), a finished one being reopened, even a queued one
-    // that already has a worker chat. Only a ticket that never started a
-    // worker has nowhere to send the message.
     let chat_id = ticket
         .worker_chat_id
         .clone()
@@ -564,7 +691,8 @@ pub fn steer_ticket(
     // 才会显示为「来自 Bot」的消息，而不是一条没有来源的用户气泡。
     let text = steer_message_for_worker(deps, bot, &chat_id, &text);
     deps.doc_host
-        .queue_command(
+        .queue_ticket_control(
+            &ticket,
             &chat_id,
             SessionCommandPayload::Steer {
                 prompt: text,
@@ -581,11 +709,11 @@ pub fn steer_ticket(
         .ticket(&ticket.id)
         .map_err(|error| error.to_string())?
         .unwrap_or(ticket);
-    if ticket.status != TicketStatus::Running {
+    if ticket.status != TicketStatus::Running && !super::verified::enabled(&ticket) {
         ticket = deps
             .bot
             .store()
-            .set_ticket_status(&ticket.id, TicketStatus::Running, None, "bot")
+            .set_current_ticket_status(&ticket, TicketStatus::Running, None, "bot")
             .map_err(|error| error.to_string())?;
     }
     deps.bot.notify();
@@ -602,6 +730,12 @@ pub fn answer_ticket(
 ) -> Result<AnswerReceipt, String> {
     actor.verified_quote(quote)?;
     let ticket = ticket_of(deps, bot, ticket_id)?;
+    if ticket.status.is_closed() || ticket.paused || ticket.archived {
+        return Err("这张工单不再接受转发回答，请先核对它的当前状态。".into());
+    }
+    if deps.bot.store().unresolved_outcome_action(ticket_id).map_err(|error| error.to_string())?.is_some() {
+        return Err("先核对上一条自动指令的结果，再给 worker 转发回答。".into());
+    }
     let chat_id = ticket
         .worker_chat_id
         .clone()
@@ -639,7 +773,8 @@ pub fn answer_ticket(
     }
     let question_id = question.id.clone();
     deps.doc_host
-        .queue_command(
+        .queue_ticket_control(
+            &ticket,
             &chat_id,
             SessionCommandPayload::RespondInput {
                 request_id: request_id.clone(),

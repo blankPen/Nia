@@ -226,6 +226,10 @@ pub enum ModelError {
     /// 而是可恢复的长度上限问题：调用方应提示用户重发或拆小请求。
     #[error("上一条回复在调用工具时因输出长度上限被截断，参数没有写完，因此没有执行任何工具（{tools}）。请重试，或把请求拆小后再发。")]
     TruncatedToolCall { tools: String },
+    #[error("Bot 没有生成可见回复。请重试或换一种问法。")]
+    NoReply,
+    #[error("模型长时间没有返回内容，已结束等待。请核对已经执行的操作后再重试。")]
+    ResponseTimeout,
     #[error("model is not configured: {0}")]
     Config(String),
 }

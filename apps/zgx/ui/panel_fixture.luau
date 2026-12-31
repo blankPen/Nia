@@ -20,6 +20,14 @@ local settle = stub.settle
 local tapi = require("@app/screens/panel/terminal_api") :: any
 local term_said: { string } = {}
 local term_calls = ui.state("test_term_calls", "")
+-- Output the stub terminal shows (rows of text, above its own line).
+local term_output = ui.state("test_term_output", "")
+-- The words selected in the stub terminal (what zgx's terminal copies on
+-- copy-on-select and on `copy_to_clipboard`), and where its pointer last
+-- was in the terminal node's own points.
+local term_selected = ui.state("test_term_selected", "")
+local term_pointer_x = ui.state("test_term_pointer_x", 260)
+local term_pointer_y = ui.state("test_term_pointer_y", 52)
 local function term_note(what: string)
 	table.insert(term_said, what)
 	term_calls:set(table.concat(term_said, ","))
@@ -78,15 +86,25 @@ tapi.term = function(key: string, options: any?): any
 			end
 			term_note(`blur:{key}`)
 		end
-		-- (Its own search's actions: what the find bar asks of it.)
+		-- (Its own actions: what the find bar and the selection's menu ask
+		-- of it. Copying writes the words selected, as Ghostty's binding
+		-- does; with nothing selected it writes nothing.)
 		s.binding = function(_self: any, action: string)
 			term_note(`bind:{action}`)
+			if action == "copy_to_clipboard" then
+				local text = term_selected:peek()
+				if type(text) == "string" and text ~= "" then
+					pcall(ui.clipboard.write, text)
+				end
+			end
 		end
 		sessions[key] = s
 	end
 	if s then
 		-- (Whether it has the keyboard: zgx's terminal says, its view's.)
 		s.focused = term_focus:peek()[key] == true
+		-- (Where its pointer is: the terminal's own, from its node's corner.)
+		s.pointer = { x = term_pointer_x:peek(), y = term_pointer_y:peek() }
 	end
 	return s
 end
@@ -122,6 +140,13 @@ tapi.view = function(props: any): Node
 			return true
 		end,
 		ui.text { `terminal {props.label}`, literal = true },
+		ui.text {
+			function(): string
+				return term_output:get()
+			end,
+			literal = true,
+			color = "$text.secondary",
+		},
 	}
 end
 
@@ -495,6 +520,122 @@ ui.command {
 	title = "Open Link's File",
 	run = function()
 		Panel.open_link(session:peek(), open_path:peek(), nil, open_at:peek())
+	end,
+}
+-- A selection in the open file, for the offscreen pictures (the fixture's
+-- stand-in for dragging with the pointer): `test_code_sel` as "a,f" (the
+-- file's bytes, as ds/code_editor.demo_selection takes them).
+local code_sel = ui.state("test_code_sel", "")
+local code_seq = 0
+ui.command {
+	id = "test.select_code",
+	title = "Select a range of the open file",
+	run = function()
+		local a, f = string.match(code_sel:peek(), "^%s*(%d+)%s*,%s*(%d+)%s*$")
+		local demo = ui.shared("ds.code_editor.demo_selection", nil)
+		code_seq = code_seq + 1
+		if a and f then
+			demo:set({ a = tonumber(a), f = tonumber(f), seq = code_seq })
+		else
+			demo:set({ clear = true, seq = code_seq })
+		end
+	end,
+}
+-- A selection in the open Markdown preview, for the offscreen pictures: its
+-- text (`test_md_text`), where it stands in the preview's points
+-- (`test_md_y`, `test_md_h`, `test_md_right` from the preview's right
+-- edge), and "bar" or "bubble" (`test_md_mode`, with `test_md_draft` in the
+-- bubble's field).
+local md_text = ui.state("test_md_text", "")
+local md_y = ui.state("test_md_y", 120)
+local md_h = ui.state("test_md_h", 22)
+local md_right = ui.state("test_md_right", 80)
+local md_mode = ui.state("test_md_mode", "bar")
+local md_draft = ui.state("test_md_draft", "")
+ui.command {
+	id = "test.select_markdown",
+	title = "Select text in the Markdown preview",
+	run = function()
+		local text = md_text:peek()
+		local demo = ui.shared("ds.file_viewer.demo_selection", nil)
+		if type(text) ~= "string" or text == "" then
+			demo:set({ clear = true })
+			return
+		end
+		demo:set {
+			text = text,
+			y = md_y:peek(),
+			h = md_h:peek(),
+			right = md_right:peek(),
+			mode = md_mode:peek(),
+			draft = if md_mode:peek() == "bubble" then md_draft:peek() else nil,
+		}
+	end,
+}
+-- A selection in the terminal, for the offscreen pictures: its text
+-- (`test_term_text`), where the drag ended in the pane's points
+-- (`test_term_x`, `test_term_y`), and "bar" or "bubble" (`test_term_mode`,
+-- with `test_term_draft` in the bubble's field).
+local term_text = ui.state("test_term_text", "")
+local term_x = ui.state("test_term_x", 380)
+local term_y = ui.state("test_term_y", 220)
+local term_mode = ui.state("test_term_mode", "bar")
+local term_draft = ui.state("test_term_draft", "")
+-- What the terminal's session calls itself (the engine's title for it): a
+-- mark's label shows it after the terminal's id.
+local term_title = ui.state("test_term_title", "")
+ui.command {
+	id = "test.title_terminal",
+	title = "Name the terminal",
+	run = function()
+		local title = term_title:peek()
+		for _, s in sessions do
+			s.title = title
+		end
+	end,
+}
+-- A primary drag over the terminal's native view ended: what the host
+-- writes on `terminal.drag_select` (`test_term_drag_moved` false for a
+-- plain click).
+local term_drag_seq = 0
+local term_drag_moved = ui.state("test_term_drag_moved", true)
+ui.command {
+	id = "test.drag_terminal",
+	title = "End a drag in the terminal",
+	run = function()
+		term_drag_seq = term_drag_seq + 1
+		ui.shared("terminal.drag_select", nil):set { seq = term_drag_seq, moved = term_drag_moved:peek() }
+	end,
+}
+ui.command {
+	id = "test.select_terminal",
+	title = "Select text in the terminal",
+	run = function()
+		local title = term_title:peek()
+		if type(title) == "string" and title ~= "" then
+			for _, s in sessions do
+				s.title = title
+			end
+		end
+		ui.shared("ds.marks.terminal_demo", nil):set {
+			text = term_text:peek(),
+			x = term_x:peek(),
+			y = term_y:peek(),
+			dx = term_x:peek() - 160,
+			dy = term_y:peek() - 22,
+			mode = term_mode:peek(),
+			draft = if term_mode:peek() == "bubble" then term_draft:peek() else nil,
+		}
+	end,
+}
+-- A command that adds a row to the terminal's output: what streaming
+-- output does as zgx's terminal redraws.
+ui.command {
+	id = "test.stream_terminal",
+	title = "Append a line of output to the terminal",
+	run = function()
+		local n = select(2, string.gsub(term_output:peek(), "\n", "")) + 1
+		term_output:append(`line {n} of build output\n`)
 	end,
 }
 -- A plugin's tab (the Git plugin's, from NIA_ZGX_DEV_PLUGINS), opened as

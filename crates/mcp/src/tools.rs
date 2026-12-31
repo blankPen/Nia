@@ -54,6 +54,8 @@ pub const BOT_TICKET_UPDATE: &str = "bot_ticket_update";
 pub const BOT_TICKET_LIST: &str = "bot_ticket_list";
 pub const BOT_TICKET_GET: &str = "bot_ticket_get";
 pub const BOT_PROJECT_LIST: &str = "bot_project_list";
+/// Activity log reader (the engine's structured user / chat / Bot log).
+pub const QUERY_LOGS: &str = "query_logs";
 pub const BOT_MEMORY_REMEMBER: &str = "bot_memory_remember";
 pub const BOT_RULE_REMEMBER: &str = "bot_rule_remember";
 pub const BOT_TICKET_STEER: &str = "bot_ticket_steer";
@@ -66,6 +68,7 @@ pub const BOT_TASK_CANCEL: &str = "bot_task_cancel";
 pub const BOT_REQUEST_GET: &str = "bot_request_get";
 pub const BOT_REQUEST_PLAN: &str = "bot_request_plan";
 pub const BOT_REQUEST_MATERIALIZE: &str = "bot_request_materialize";
+pub const BOT_ASK_QUESTION: &str = "bot_ask_question";
 
 /// The minimal toolkit a Bot's home chat keeps. It only converses, splits
 /// work, dispatches, checks progress and reports; reading code, editing,
@@ -90,8 +93,10 @@ pub fn bot_home_tools() -> &'static [&'static str] {
         BOT_MEMORY_REMEMBER,
         BOT_RULE_REMEMBER,
         BOT_HEARTBEAT_SUBMIT,
+        BOT_ASK_QUESTION,
         "get_chat",
         "read_chat",
+        QUERY_LOGS,
         SHOW_IMAGE,
     ]
 }
@@ -135,6 +140,7 @@ fn is_bot_tool(name: &str) -> bool {
             | BOT_TASK_LIST
             | BOT_TASK_GET
             | BOT_TASK_CANCEL
+            | BOT_ASK_QUESTION
     )
 }
 
@@ -156,10 +162,10 @@ fn bot_tools() -> Vec<ToolDef> {
                     "requestId": { "type": "string" },
                     "items": { "type": "array", "items": { "type": "object", "properties": {
                         "goal": { "type": "string" }, "scope": { "type": "string" },
-                        "project": { "type": "string" }, "acceptance": { "type": "string" },
-                        "sourceRef": { "type": "string" }, "branchSlug": { "type": "string" },
+                        "project": { "type": "string", "description": "Project alias or spaceId from the request's projects." }, "acceptance": { "type": "string" },
+                        "sourceRef": { "type": "string", "description": "Optional locator: the user's words (this or earlier turns) or a paraphrase; not verified verbatim and may be omitted." }, "branchSlug": { "type": "string" },
                         "completionPolicy": { "type": "string", "enum": ["worker-report", "verified-pull-request"], "description": "Use verified-pull-request only when the user asked for a verified GitHub PR delivery; it requires an isolated worktree and acceptance. Investigation or read-only work stays worker-report." }
-                    }, "required": ["goal", "scope", "project", "acceptance", "sourceRef"] } }
+                    }, "required": ["goal", "scope", "project", "acceptance"] } }
                 },
                 "required": ["requestId", "items"]
             }),
@@ -171,7 +177,7 @@ fn bot_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: BOT_TICKET_CREATE,
-            description: "Queue one background worker for the user's current execution request. Choose a project from the latest bot_board, look up missing projects only when necessary. Put context in brief, acceptance in doneMeans. Return the receipt immediately. reused=true means the existing ticket was returned without a new dispatch.",
+            description: "Queue one background worker for the user's current execution request. Choose a project from the latest bot_board, look up missing projects only when necessary. State your understanding of the requirement in title/brief/doneMeans; `request` is only an optional locator (an excerpt or paraphrase, even from earlier turns) and may be omitted. The engine still records which user message authorized the ticket. Return the receipt immediately. reused=true means the existing ticket was returned without a new dispatch.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -179,28 +185,28 @@ fn bot_tools() -> Vec<ToolDef> {
                     "branchSlug": { "type": "string", "description": "Optional semantic English kebab-case slug naming the work itself, 2–5 words (`limit-bot-reply-length`). Lowercase ASCII letters, digits and single hyphens only. Do not add the `NIA-N` prefix (the engine adds it) or a `nia/` namespace. When omitted, the engine falls back to a slug of `title`." },
                     "brief": { "type": "string", "description": "A paragraph of context for the worker." },
                     "doneMeans": { "type": "string", "description": "What counts as finished, checkable by the worker: a command that passes, a file that exists, a behaviour that changed." },
-                    "request": { "type": "string", "description": "Quote verbatim the part of the current user message that states this request, without board or channel metadata. The engine verifies the quote and passes the entire original to the worker. When one message carries several independent requests, open one ticket per request and quote the matching passage for each; retrying the same request repeats the same quote." },
+                    "request": { "type": "string", "description": "Optional locator: an excerpt of the user's words (this or earlier turns) or your restatement of what they asked for; never required and not compared verbatim. When omitted the worker receives the current user message. Retrying the same request with the same request/title/brief/doneMeans reuses its ticket." },
                     "project": { "type": "string", "description": "Project alias or spaceId from bot_board or bot_project_list. Omit only for a single project." },
                     "completionPolicy": { "type": "string", "enum": ["worker-report", "command-pass", "human-review", "pull-request-created", "verified-pull-request", "pull-request-merged"], "description": "Match the user's requested outcome. Use verified-pull-request for delivery of a non-draft GitHub PR with current CI passing and no conflicts, without requiring or authorizing merge. Requires an isolated worktree. Use pull-request-merged only when the requested outcome requires merge. Use command-pass when no PR is required but a check must pass, human-review when a person must accept, or worker-report for a report." }
                 },
-                "required": ["title", "request"]
+                "required": ["title"]
             }),
         },
         ToolDef {
             name: BOT_TICKET_UPDATE,
-            description: "Update an existing ticket only on the current user's instruction. Include their words in request. Supplement queued work in brief, use bot_ticket_steer for an active worker. Leave dispatch and running/waiting state to the engine's projection of the worker session and delivery evidence: running/waiting cannot be set by hand. Cancellation requires the entire current request and an unambiguous target. Closing as done needs evidence meeting completionPolicy and is refused while the worker is still active. Closed tickets stay closed.",
+            description: "Update an existing ticket only on the current user's instruction. Include their words in request. Supplement queued work in brief, use bot_ticket_steer for an active worker. Leave dispatch and running/waiting state to the engine's projection of the worker session and delivery evidence: running/waiting cannot be set by hand. Cancellation requires the entire current request and an unambiguous target. Closing as done needs evidence meeting completionPolicy and is refused while the worker is still active. A verified-pull-request ticket may be closed as done by hand only when the current user explicitly asks for that in this turn: pass the complete user message in request, and the engine records the existing PR evidence in result with manualConfirmation=true and userInstruction, never as CI passed or merged. Closed tickets stay closed.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "ticketId": { "type": "string", "description": "`NIA-12`." },
-                    "request": { "type": "string", "description": "Verbatim current user authorization. Cancellation requires the full message." },
+                    "request": { "type": "string", "description": "Verbatim current user authorization. Cancellation requires the full message, and closing a verified-pull-request ticket as done by hand requires the complete current user message that explicitly gives that instruction." },
                     "status": { "type": "string", "enum": ["todo", "done", "cancelled"], "description": "Only these manual transitions are allowed; running/waiting are derived by the engine and rejected if written." },
                     "title": { "type": "string" },
                     "brief": { "type": "string" },
                     "doneMeans": { "type": "string" },
                     "result": {
                         "type": "object",
-                        "description": "The auditable result, required to close as `done`. At least `summary` (what was done and whether it worked).",
+                        "description": "The auditable result, required to close as `done`. At least `summary` (what was done and whether it worked). For a verified-pull-request ticket closed by hand, the engine merges existing PR evidence and stamps manualConfirmation/userInstruction itself; it never treats the close as CI passed or merged.",
                         "properties": {
                             "summary": { "type": "string", "description": "One paragraph: what was done and whether it worked." },
                             "changedFiles": { "type": "array", "items": { "type": "string" } },
@@ -367,6 +373,26 @@ fn bot_tools() -> Vec<ToolDef> {
                 "required": ["taskId"]
             }),
         },
+        ToolDef {
+            name: BOT_ASK_QUESTION,
+            description: "Ask the person a question using the chat's existing question overlay: one question with 2–3 mutually exclusive options (single-select unless multiSelect; the person may also type their own answer). Use it only when a decision is genuinely the person's to make and the choices are clear (merge now or not, pick one implementation, choose between concrete answers). Answer directly, or act on clear existing authorization, instead of asking for the sake of a flow. Each option's text is the action it declares; a pick authorizes only that declared action, never anything beyond it (choosing merge does not authorize release). The tool has no answer field: it shows the question and returns waiting_for_user; the person's pick or typed reply arrives as their next message — never answer on their behalf or treat the question as approved.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "description": "The decision to put to the person, one clear sentence or short paragraph." },
+                    "header": { "type": "string", "description": "Optional short overlay title, e.g. `Merge?`." },
+                    "options": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 3,
+                        "items": { "type": "string", "description": "Short option text; the text also names what picking it declares (e.g. `Merge PR`)." }
+                    },
+                    "multiSelect": { "type": "boolean", "description": "Allow choosing several options (default false: single choice)." }
+                },
+                "required": ["question", "options"],
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -501,6 +527,30 @@ fn catalog() -> Vec<ToolDef> {
             name: DEVICE_STATS,
             description: "One device's machine stats, asked live of that device (local when omitted): OS (name, version, kernel, architecture), CPU (model, physical and logical cores), memory (total and available bytes), storage (the volumes holding Nia's data and the home folder, plus every local volume: mount point, filesystem, total/available/used bytes), GPU names where the platform says them cheaply, uptime, load average (Unix), battery, and the Nia engine version. Any field is null when that machine can't say. Another device answers within about 5 s, or the error says it's offline (with when it was last seen) or its Nia is too old. Reports are cached for 5 s.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
+        },
+        ToolDef {
+            name: QUERY_LOGS,
+            description: "Query Nia's structured activity log for troubleshooting. Nia's chat-scoped tools can read events in their own chat; a trusted local client can query all local logs. Filter by bot, ticket, trace or action (e.g. image or tool); set errorsOnly to find failures and status codes, then query their trace with order='asc'. Returns newest first by default.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "q": { "type": "string", "description": "Case-insensitive keyword (including status code, ticket ID, summary and error details)." },
+                    "level": { "type": "string", "enum": ["debug", "info", "warn", "error"], "description": "Minimum severity." },
+                    "category": { "type": "string", "description": "user | chat | bot | agent | rpc | error | feedback | system (comma-separated allowed)." },
+                    "action": { "type": "string", "description": "Action name or prefix, e.g. turn or outbox (comma-separated allowed)." },
+                    "trace": { "type": "string", "description": "Exact trace id: every event of one user action / Bot turn." },
+                    "chat": { "type": "string", "description": "Exact chat id." },
+                    "bot": { "type": "string", "description": "Exact Bot id." },
+                    "ticket": { "type": "string", "description": "Exact ticket id." },
+                    "ok": { "type": "boolean", "description": "true: only successful events; false: only failed ones." },
+                    "errorsOnly": { "type": "boolean", "description": "Only error-level events (alias: errors_only)." },
+                    "since": { "type": "integer", "description": "Only events at or after this Unix epoch millisecond." },
+                    "until": { "type": "integer", "description": "Only events at or before this Unix epoch millisecond." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 5000, "default": 300 },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 },
+                    "order": { "type": "string", "enum": ["desc", "asc"], "default": "desc", "description": "desc: newest first; asc: chronological (trace chains)." }
+                }
+            }),
         },
         ToolDef {
             name: "list_projects",
@@ -1637,6 +1687,7 @@ impl Tools {
             BOT_TICKET_STEER => Box::pin(self.bot_ticket_steer(args)).await,
             BOT_TICKET_ANSWER => Box::pin(self.bot_ticket_answer(args)).await,
             BOT_HEARTBEAT_SUBMIT => self.bot_heartbeat_submit(args).await,
+            BOT_ASK_QUESTION => Box::pin(self.bot_ask_question(args)).await,
             BOT_TASK_START => Box::pin(self.bot_task_start(args)).await,
             BOT_TASK_LIST => self.bot_task_list(args).await,
             BOT_TASK_GET => self.bot_task_get(args).await,
@@ -1659,6 +1710,17 @@ impl Tools {
             }
         }
         self.bot_call(nia_rpc::methods::HEARTBEAT_SUBMIT, params).await
+    }
+
+    async fn bot_ask_question(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let mut params = json!({ "botId": bot_id });
+        for key in ["question", "header", "options", "multiSelect"] {
+            if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+                params[key] = value.clone();
+            }
+        }
+        self.bot_call(nia_rpc::methods::BOT_ASK_QUESTION, params).await
     }
 
     async fn bot_ticket_create(&self, args: Value) -> anyhow::Result<Value> {
@@ -1688,9 +1750,9 @@ impl Tools {
         if params
             .get("request")
             .and_then(Value::as_str)
-            .is_none_or(|s| s.trim().is_empty())
+            .is_some_and(|request| request.trim().is_empty())
         {
-            anyhow::bail!("request is required: quote what the person asked for");
+            params.as_object_mut().unwrap().remove("request");
         }
         let ticket = self.bot_call(nia_rpc::methods::CREATE_TICKET, params).await?;
         let number = ticket.get("number").and_then(Value::as_u64).unwrap_or_default();
@@ -2355,6 +2417,7 @@ impl Tools {
             "create_chats" => Box::pin(self.batch(parse(args)?, true)).await,
             "send_messages" => Box::pin(self.batch(parse(args)?, false)).await,
             "read_chat" => self.read_chat(parse(args)?).await,
+            QUERY_LOGS => Box::pin(self.query_logs(args)).await,
             "send_message" => Box::pin(self.send_message(parse(args)?, 0)).await,
             "wait_for_turn" => Box::pin(self.wait_for_turn(parse(args)?)).await,
             "interrupt_chat" => self.interrupt_chat(parse(args)?).await,
@@ -2373,6 +2436,7 @@ impl Tools {
             | BOT_TICKET_ANSWER | BOT_HEARTBEAT_SUBMIT
             | BOT_TASK_START | BOT_TASK_LIST | BOT_TASK_GET | BOT_TASK_CANCEL
             | BOT_REQUEST_GET | BOT_REQUEST_PLAN | BOT_REQUEST_MATERIALIZE
+            | BOT_ASK_QUESTION
                 if self.is_bot() =>
             {
                 return Box::pin(self.bot_tool(name, args))
@@ -3124,6 +3188,7 @@ impl Tools {
                 room_gen: None,
                 sleep: None,
                 bot_id: None,
+                bot_heartbeat: false,
             };
             let wait = args.wait || args.mode == Some(delegation::Mode::Wait);
             let message_id = uuid::Uuid::new_v4().to_string();
@@ -3158,6 +3223,26 @@ impl Tools {
             }
         }
         Ok(result)
+    }
+
+    async fn query_logs(&self, args: Value) -> anyhow::Result<Value> {
+        let mut params = match args {
+            Value::Object(map) => Value::Object(map),
+            _ => json!({}),
+        };
+        // Accept snake_case aliases from hand-written calls too.
+        if let Some(map) = params.as_object_mut() {
+            if let Some(v) = map.remove("errors_only") {
+                map.entry("errorsOnly").or_insert(v);
+            }
+        }
+        match self.nia.call_rpc(nia_rpc::methods::QUERY_ACTIVITY_LOGS, params).await {
+            Ok(value) => Ok(value),
+            Err(nia_rpc::RpcError::UnknownMethod(_)) => {
+                anyhow::bail!("This device's Nia is too old for the activity log: update Nia and restart it")
+            }
+            Err(error) => anyhow::bail!("{error}"),
+        }
     }
 
     async fn read_chat(&self, args: ReadChatArgs) -> anyhow::Result<Value> {
@@ -4891,8 +4976,9 @@ mod tests {
         assert!(desk.has(BOT_REQUEST_GET));
         assert!(desk.has(BOT_REQUEST_PLAN));
         assert!(desk.has(BOT_REQUEST_MATERIALIZE));
-        assert_eq!(desk.list_for_mcp(false).await.len(), 17);
-        assert_eq!(desk.list_for_mcp(true).await.len(), 17);
+        assert!(desk.has(BOT_ASK_QUESTION));
+        assert_eq!(desk.list_for_mcp(false).await.len(), 18);
+        assert_eq!(desk.list_for_mcp(true).await.len(), 18);
         for name in [
             "create_chat",
             "list_chats",
@@ -6541,11 +6627,18 @@ mod tests {
             );
         }
         assert!(home.has(BOT_TICKET_STEER) && home.has(BOT_TICKET_ANSWER));
-        assert!(
-            home.call(BOT_TICKET_CREATE, json!({"request":"  "}))
-                .await
-                .is_err()
-        );
+        // request is an optional locator: omitting it (or leaving it blank)
+        // still opens a ticket from the Bot's understanding.
+        let without_request = home
+            .call(BOT_TICKET_CREATE, json!({ "title": "fix", "request": "  " }))
+            .await
+            .unwrap();
+        assert_eq!(without_request["ticketId"], "NIA-1");
+        {
+            let writes = world.writes.lock().unwrap();
+            assert_eq!(writes.len(), 1);
+            assert!(writes[0].1.get("request").is_none(), "{:?}", writes[0].1);
+        }
         let receipt = home
             .call(
                 BOT_TICKET_CREATE,
@@ -6558,8 +6651,8 @@ mod tests {
         assert_eq!(receipt["reused"], true);
         assert_eq!(receipt["ticketId"], "NIA-1");
         let writes = world.writes.lock().unwrap();
-        assert_eq!(writes.len(), 1);
-        assert!(writes[0].1.get("eventId").is_none());
+        assert_eq!(writes.len(), 2);
+        assert!(writes[1].1.get("eventId").is_none());
     }
 
     #[tokio::test]

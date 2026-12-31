@@ -19,6 +19,8 @@
 -- Deleting's question is out of their reach.
 
 local ds = require("@ds")
+local Marks = require("@ds/marks")
+local ChatMarks = require("@app/screens/chat/marks")
 local control = require("@ds/control")
 local token = require("@ds/token")
 local FilesPane = require("@ds/files_pane")
@@ -545,6 +547,17 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				else
 					comments.move(key, line)
 				end
+			end,
+			-- A selection in the file: "引用" puts it on the chat's
+			-- composer; "标记" puts it there too, as a chip with its
+			-- comment, sent with the next message (its source: the
+			-- file's path and lines).
+			on_quote = function(path: string, sel: any)
+				ChatMarks.attach_quote({ kind = "file", path = path, line = sel.line, to = sel.to }, sel.text)
+			end,
+			on_mark = function(path: string, sel: any, comment: string)
+				local mark = Marks.make({ kind = "file", path = path, line = sel.line, to = sel.to }, sel.text, comment)
+				ChatMarks.attach_mark(mark, w.target.chat)
 			end,
 			-- A Markdown preview's pictures (the folder's files) and links to
 			-- its files: one opens here, a folder shows in the tree.

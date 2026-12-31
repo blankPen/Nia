@@ -174,6 +174,8 @@ pub(crate) struct RawChat {
     /// The Bot whose home chat this is (absent on older peers).
     #[serde(default)]
     bot_id: Option<String>,
+    #[serde(default)]
+    bot_heartbeat: bool,
 }
 
 /// Decode a chat row's `config` leniently: unknown enum values (a newer
@@ -223,6 +225,7 @@ impl From<RawChat> for Chat {
                 woke_at: raw.sleep_woke_at.map(dt),
             }),
             bot_id: raw.bot_id,
+            bot_heartbeat: raw.bot_heartbeat,
         }
     }
 }

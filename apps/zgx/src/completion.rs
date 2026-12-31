@@ -32,6 +32,19 @@ pub fn install(host: &ScriptHost) {
         let local = local.clone();
         async move { invocations(arg, local).await }
     });
+    // `/feedback <描述>`: the engine matches the words against its recent
+    // activity logs and queues a background feedback analysis run.
+    crate::plugins::app_async_action(&host, "feedback.report", |arg| async move {
+        let message = text(arg.field("message"));
+        let mut params = Map::new();
+        params.insert("message".into(), Json::String(message));
+        let chat = text(arg.field("chat"));
+        if !chat.is_empty() {
+            params.insert("chatId".into(), Json::String(chat));
+        }
+        let reply = engine::get().call("ReportFeedback", Json::Object(params)).await?;
+        Ok(Value::from_json(&reply.to_string()).unwrap_or(Value::Nil))
+    });
 }
 
 fn text(value: Option<&Value>) -> String {

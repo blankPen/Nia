@@ -156,6 +156,7 @@ impl Drop for VoiceCall {
 struct RunHandle {
     /// Cleared at Done, replaced only when a steer actually reaches the harness.
     bot_turn: Option<Arc<crate::bot::frontdesk::BotTurn>>,
+    activity_trace: String,
     voice: Option<nia_harness::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
@@ -717,6 +718,10 @@ pub struct SessionsEngine {
 }
 
 impl SessionsEngine {
+    pub(crate) fn active_activity_trace(&self, chat_id: &str) -> Option<String> {
+        lock(&self.inner.runs).get(chat_id).map(|run| run.activity_trace.clone())
+    }
+
     pub(crate) fn bot_turn(&self, chat_id: &str) -> Option<Arc<crate::bot::frontdesk::BotTurn>> {
         lock(&self.inner.runs)
             .get(chat_id)
@@ -973,6 +978,11 @@ impl SessionsEngine {
                     inner.note_auth_tool_dispatch(chat_id, dispatch);
                 }
             });
+        let inner_for_activity = Arc::downgrade(&self.inner);
+        let service = crate::activity::observe_agent(service, move |chat_id| {
+            let inner = inner_for_activity.upgrade()?;
+            SessionsEngine { inner }.active_activity_trace(chat_id)
+        });
         let factory: nia_mcp::http::ToolsFactory = Arc::new(move |origin: &nia_mcp::Origin| {
             let chat = origin.chat_id.clone().unwrap_or_default();
             Arc::new(
@@ -1596,6 +1606,16 @@ impl SessionsEngine {
     /// Subscribe to a chat's live event stream: returns the journal replay after
     /// `after_seq` plus a live receiver. Subscribe-then-replay ordering means overlap
     /// (dedupe by seq) rather than gaps.
+    /// The last journal sequence number issued for a chat (0 when empty).
+    pub fn latest_event_seq(&self, chat_id: &str) -> Result<u64, EngineError> {
+        Ok(self
+            .inner
+            .journal
+            .last_event(chat_id)?
+            .map(|(seq, _)| seq)
+            .unwrap_or(0))
+    }
+
     pub fn subscribe(
         &self,
         chat_id: &str,
@@ -2133,6 +2153,7 @@ impl SessionsEngine {
         let extra_mcp_key =
             self.inner
                 .expected_extra_mcp_key(chat_id, tools_mode, &request);
+        let activity_trace = self.inner.activity_turn_trace(chat_id, &user_id);
         let mut runs = lock(&self.inner.runs);
         let stops = self.inner.user_stop_count(chat_id);
         let moved_on = superseded || (revival.is_some() && runs.contains_key(chat_id));
@@ -2170,6 +2191,7 @@ impl SessionsEngine {
             chat_id.to_string(),
             RunHandle {
                 bot_turn: None,
+                activity_trace: activity_trace.clone(),
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
@@ -2238,7 +2260,7 @@ impl SessionsEngine {
                 )
             });
 
-        tokio::spawn(drive_run(
+        tokio::spawn(crate::activity::in_trace(activity_trace, drive_run(
             self.inner.clone(),
             chat_id.to_string(),
             run_id.clone(),
@@ -2266,7 +2288,7 @@ impl SessionsEngine {
             code_mode,
             nia_mcp_only,
             title,
-        ));
+        )));
         Ok(run_id)
     }
 
@@ -3111,6 +3133,13 @@ impl SessionsEngine {
             let request = prompt
                 .as_ref()
                 .and_then(|(_, text)| self.revival_request(&chat_id, text));
+            let automatic_worker_turn = prompt.as_ref().is_some_and(|(message_id, _)| {
+                message_id.starts_with(crate::bot::frontdesk::OUTCOME_WAKE)
+                    || message_id.starts_with(crate::bot::frontdesk::WORKER_PACKET)
+            });
+            let attached_worker = lock(&self.inner.bot_host).as_ref().is_some_and(|host| {
+                !matches!(host.store().ticket_for_worker_chat(&chat_id), Ok(None))
+            });
             if fresh && prompt.is_some() && request.is_none() {
                 tracing::warn!(chat = %chat_id, "auto-resume skipped: no run config");
             }
@@ -3121,6 +3150,8 @@ impl SessionsEngine {
                 Some((_, harness_id))
                     if fresh
                         && !stopped
+                        && !automatic_worker_turn
+                        && !attached_worker
                         && !(crashed && tail.finished)
                         && prompt
                             .as_ref()
@@ -3527,6 +3558,15 @@ impl Inner {
                 if seen.contains(&key) {
                     return vec![];
                 }
+                let started = std::time::Instant::now();
+                let data = || serde_json::json!({
+                    "toolId": id.strip_suffix(":image").unwrap_or(&id),
+                    "imageId": id,
+                    "subagentPath": parents,
+                });
+                self.image_activity(chat_id, "info", "image.import_started", "开始导入生成的图片")
+                    .data(data())
+                    .emit();
                 let result = if let Some((uploads, allowed_root)) = self.generated_images.get() {
                     let uploads = uploads.clone();
                     let root = allowed_root.clone();
@@ -3547,6 +3587,11 @@ impl Inner {
                 };
                 match result {
                     Ok(image) => {
+                        self.image_activity(chat_id, "info", "image.imported", "生成的图片已保存到本地")
+                            .ok(true)
+                            .duration(started.elapsed())
+                            .data(data())
+                            .emit();
                         seen.insert(key);
                         vec![AgentEvent::GeneratedImage {
                             id,
@@ -3556,6 +3601,12 @@ impl Inner {
                         }]
                     }
                     Err(err) => {
+                        self.image_activity(chat_id, "error", "image.import_failed", "生成成功，但图片导入失败")
+                            .ok(false)
+                            .duration(started.elapsed())
+                            .error(err.to_string())
+                            .data(data())
+                            .emit();
                         tracing::warn!(chat = %chat_id, error = %err, "generated image import failed");
                         vec![
                             AgentEvent::ToolResult {
@@ -3637,6 +3688,207 @@ impl Inner {
             .collect()
     }
 
+    /// The Bot (and ticket) that own `chat_id`, for activity-log filtering.
+    pub(crate) fn activity_bot_identity(&self, chat_id: &str) -> (Option<String>, Option<String>) {
+        let host = lock(&self.bot_host).clone();
+        let Some(host) = host else { return (None, None); };
+        let store = host.store();
+        if let Ok(Some(bot)) = store.bot_for_chat(chat_id) {
+            return (Some(bot.id), None);
+        }
+        if let Ok(Some(ticket)) = store.ticket_for_worker_chat(chat_id) {
+            return (Some(ticket.bot_id), Some(ticket.id));
+        }
+        if let Ok(Some(task)) = store.task_for_chat(chat_id) {
+            return (Some(task.bot_id), None);
+        }
+        (None, None)
+    }
+
+    fn image_activity(
+        &self,
+        chat_id: &str,
+        level: &str,
+        action: &str,
+        summary: &str,
+    ) -> crate::activity::Event {
+        let (bot, ticket) = self.activity_bot_identity(chat_id);
+        let category = if bot.is_some() { "bot" } else { "chat" };
+        let mut event = crate::activity::event(level, category, action, summary).chat(chat_id);
+        if let Some(bot) = bot {
+            event = event.bot(bot);
+        }
+        if let Some(ticket) = ticket {
+            event = event.ticket(ticket);
+        }
+        event
+    }
+
+    /// Write one structured activity event for an agent-stream event: turn
+    /// start / completion / failure, each tool call and result, questions and
+    /// images. Streaming text deltas are deliberately not logged.
+    fn log_activity_event(&self, chat_id: &str, event: &AgentEvent, execution_key: Option<&str>) {
+        if !crate::activity::is_initialized() {
+            return;
+        }
+        if !matches!(activity_leaf(event).0,
+            AgentEvent::SessionStarted { .. } | AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }
+            | AgentEvent::Done { .. } | AgentEvent::Error { .. } | AgentEvent::InputRequested { .. }
+            | AgentEvent::InputResolved { .. } | AgentEvent::GeneratedImage { .. }
+            | AgentEvent::Visual { .. } | AgentEvent::Handed { .. } | AgentEvent::Steered { .. })
+        {
+            return;
+        }
+        let (event, parents) = activity_leaf(event);
+        let (bot, ticket) = self.activity_bot_identity(chat_id);
+        let trace = crate::activity::current_trace().unwrap_or_else(|| format!("chat-{chat_id}"));
+        let category = if bot.is_some() { "bot" } else { "chat" };
+        let build = |level: &str, action: &str, summary: String| {
+            let ev = crate::activity::event(level, category, action, summary)
+                .trace(trace.clone())
+                .chat(chat_id);
+            let ev = match &bot {
+                Some(bot) => ev.bot(bot.clone()),
+                None => ev,
+            };
+            match &ticket {
+                Some(ticket) => ev.ticket(ticket.clone()),
+                None => ev,
+            }
+        };
+        match event {
+            AgentEvent::SessionStarted { harness, model, tools, session_id, .. } => {
+                build("info", "turn.agent_started", format!("智能体开始运行：{model}"))
+                    .ok(true)
+                    .data(serde_json::json!({
+                        "harness": serde_json::to_value(harness).unwrap_or_default(),
+                        "model": model,
+                        "tools": tools.len(),
+                        "sessionId": session_id,
+                    }))
+                    .emit();
+            }
+            AgentEvent::ToolCall { id, call } => {
+                let name = tool_call_name(call);
+                let detail = if execution_key.is_some() && matches!(call, nia_proto::ToolCall::Exec { .. }) {
+                    None
+                } else {
+                    serde_json::to_value(call).ok()
+                };
+                build("info", "tool.call", format!("调用工具：{name}"))
+                    .data(serde_json::json!({
+                        "toolId": id,
+                        "tool": name,
+                        "call": detail,
+                        "subagentPath": parents,
+                    }))
+                    .emit();
+            }
+            AgentEvent::ToolResult { id, is_error, output, exit_code, .. } => {
+                let output = output.as_deref().filter(|_| execution_key.is_none());
+                let exit = exit_code.map(|c| format!("（退出码 {c}）")).unwrap_or_default();
+                if *is_error {
+                    let detail = output.unwrap_or("工具返回错误");
+                    let cancelled = detail == "Image generation cancelled";
+                    build(
+                        if cancelled { "info" } else { "error" },
+                        "tool.result",
+                        if cancelled { "图片生成工具已取消".into() } else { format!("工具调用失败{exit}") },
+                    )
+                        .ok(false)
+                        .error(detail)
+                        .data(serde_json::json!({ "toolId": id, "exitCode": exit_code, "subagentPath": parents }))
+                        .emit();
+                } else {
+                    build("info", "tool.result", format!("工具调用完成{exit}"))
+                        .ok(true)
+                        .data(serde_json::json!({
+                            "toolId": id,
+                            "exitCode": exit_code,
+                            "output": output.map(|text| crate::activity::truncate_chars(text, 1200)),
+                            "subagentPath": parents,
+                        }))
+                        .emit();
+                }
+            }
+            AgentEvent::Done { status, result, error, session_id } => {
+                let status_text = serde_json::to_value(status)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                let mut outcome = match status {
+                    DoneStatus::Completed => build("info", "turn.done", "智能体回合完成".into()).ok(true),
+                    DoneStatus::Interrupted => build("info", "turn.interrupted", "智能体回合已中断".into()).ok(false),
+                    DoneStatus::Errored => build("error", "turn.failed", "智能体回合失败".into()).ok(false),
+                };
+                if let Some(message) = error.as_deref().filter(|text| !text.trim().is_empty()) {
+                    outcome = outcome.error(message);
+                }
+                outcome.data(serde_json::json!({
+                    "status": status_text,
+                    "sessionId": session_id,
+                    "subagentPath": parents,
+                    "reply": result.as_deref().map(|text| crate::activity::truncate_chars(text, 1500)),
+                })).emit();
+            }
+            AgentEvent::Error { message } => {
+                build("error", "turn.error", "智能体运行出错".to_string())
+                    .ok(false)
+                    .error(message.clone())
+                    .emit();
+            }
+            AgentEvent::InputRequested { request_id, questions } => {
+                build("info", "turn.asked_user", format!("智能体向用户提问（{} 个问题）", questions.len()))
+                    .data(serde_json::json!({
+                        "requestId": request_id,
+                        "questions": serde_json::to_value(questions).unwrap_or_default(),
+                    }))
+                    .emit();
+            }
+            AgentEvent::InputResolved { request_id, answers, .. } => {
+                build("info", "turn.answer", "用户回答了智能体的提问".to_string())
+                    .actor("user")
+                    .data(serde_json::json!({
+                        "requestId": request_id,
+                        "answers": answers.as_ref().map(|a| serde_json::to_value(a).unwrap_or_default()),
+                    }))
+                    .emit();
+            }
+            AgentEvent::GeneratedImage { id, name, mime_type, .. } => {
+                build("info", "image.published", format!("图片已写入会话事件流：{name}"))
+                    .ok(true)
+                    .data(serde_json::json!({
+                        "imageId": id,
+                        "toolId": id.strip_suffix(":image"),
+                        "name": name,
+                        "mimeType": mime_type,
+                        "subagentPath": parents,
+                    }))
+                    .emit();
+            }
+            AgentEvent::Visual { title, .. } => {
+                build("info", "turn.visual", format!("展示可视化：{title}")).emit();
+            }
+            AgentEvent::Handed { chat_id: target, title, message, .. } => {
+                build(
+                    "info",
+                    "agent.handed",
+                    if *message {
+                        format!("转交消息给对话 {target}")
+                    } else {
+                        format!("创建对话 {target}（{}）", title.as_deref().unwrap_or(""))
+                    },
+                )
+                .data(serde_json::json!({ "targetChat": target }))
+                .emit();
+            }
+            AgentEvent::Steered { .. } => {
+                build("info", "turn.steered", "消息已插入运行中的回合".to_string()).emit();
+            }
+            _ => {}
+        }
+    }
+
     fn publish(&self, chat_id: &str, event: &AgentEvent) -> u64 {
         self.publish_with_execution_key(chat_id, event, None)
     }
@@ -3657,6 +3909,9 @@ impl Inner {
                 0
             }
         };
+        if seq != 0 || !matches!(activity_leaf(event).0, AgentEvent::GeneratedImage { .. }) {
+            self.log_activity_event(chat_id, event, execution_key);
+        }
         // The journal now closes the turn a Stop marked (see
         // `SessionsEngine::note_user_stop`).
         if matches!(event, AgentEvent::Done { .. }) {
@@ -4219,6 +4474,13 @@ impl Inner {
     /// The doc host, once wired. `None` before assembly or after retirement.
     fn doc_host(&self) -> Option<DocHost> {
         lock(&self.doc_host).clone()
+    }
+
+    fn activity_turn_trace(&self, chat_id: &str, message_id: &str) -> String {
+        self.doc_host().map_or_else(
+            || crate::activity::message_trace(chat_id, message_id),
+            |host| host.activity_turn_trace(chat_id, message_id),
+        )
     }
 
     /// A message the user already sent follows the turn that is ending
@@ -7367,6 +7629,102 @@ struct RunResumeState {
     started: Arc<std::sync::atomic::AtomicBool>,
 }
 
+fn activity_leaf(mut event: &AgentEvent) -> (&AgentEvent, Vec<&str>) {
+    let mut parents = Vec::new();
+    while let AgentEvent::Subagent { parent_tool_use_id, event: child } = event {
+        parents.push(parent_tool_use_id.as_str());
+        event = child;
+    }
+    (event, parents)
+}
+
+fn is_image_generation_tool(name: &str) -> bool {
+    let normalized = name.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    matches!(normalized.as_str(), "generate_image" | "imagegen" | "image_gen")
+        || normalized.rsplit_once("__").is_some_and(|(_, tool)| {
+            normalized.starts_with("mcp__")
+                && matches!(tool, "generate_image" | "imagegen" | "image_gen")
+        })
+}
+
+#[derive(Default)]
+struct ImageActivity {
+    jobs: HashMap<Vec<String>, Option<(std::time::Instant, Option<String>)>>,
+}
+
+impl ImageActivity {
+    fn observe(&mut self, inner: &Inner, chat_id: &str, event: &AgentEvent) {
+        let (event, parents) = activity_leaf(event);
+        let key = |id: &str| {
+            parents.iter().map(|parent| (*parent).to_owned())
+                .chain(std::iter::once(id.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        match event {
+            AgentEvent::ToolCall { id, call: nia_proto::ToolCall::Unknown { name, .. } }
+                if is_image_generation_tool(name) =>
+            {
+                if let std::collections::hash_map::Entry::Vacant(entry) = self.jobs.entry(key(id)) {
+                    entry.insert(Some((std::time::Instant::now(), crate::activity::current_trace())));
+                    inner.image_activity(chat_id, "info", "image.requested", "代理开始生成图片")
+                        .data(serde_json::json!({"toolId": id, "subagentPath": parents}))
+                        .emit();
+                }
+            }
+            AgentEvent::ToolResult { id, is_error, output, .. } => {
+                let Some((started, trace)) = self.jobs.get_mut(&key(id)).and_then(Option::take) else {
+                    return;
+                };
+                let (level, action, summary) = match (*is_error, output.as_deref()) {
+                    (false, _) => ("info", "image.provider_completed", "生成服务已返回图片"),
+                    (true, Some("Image generation cancelled")) => ("info", "image.cancelled", "图片生成已取消"),
+                    (true, _) => ("error", "image.provider_failed", "生成服务未能生成图片"),
+                };
+                let mut log = inner.image_activity(chat_id, level, action, summary)
+                    .ok(!is_error)
+                    .duration(started.elapsed())
+                    .data(serde_json::json!({"toolId": id, "subagentPath": parents}));
+                if let Some(trace) = trace {
+                    log = log.trace(trace);
+                }
+                if *is_error && let Some(error) = output {
+                    log = log.error(error);
+                }
+                log.emit();
+            }
+            AgentEvent::Done { status, .. } => {
+                self.finish(inner, chat_id, &parents, *status == DoneStatus::Interrupted, false);
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(&mut self, inner: &Inner, chat_id: &str, parents: &[&str], cancelled: bool, all: bool) {
+        self.jobs.retain(|key, job| {
+            let (id, path) = key.split_last().expect("image key includes tool ID");
+            if !all && !path.iter().map(String::as_str).eq(parents.iter().copied()) {
+                return true;
+            }
+            if let Some((started, trace)) = job.take() {
+                let (level, action, summary) = if cancelled {
+                    ("info", "image.cancelled", "回合中断，图片生成已取消")
+                } else {
+                    ("warn", "image.incomplete", "回合结束前未收到图片生成结果")
+                };
+                let mut event = inner.image_activity(chat_id, level, action, summary)
+                    .ok(false)
+                    .duration(started.elapsed())
+                    .data(serde_json::json!({"toolId": id, "subagentPath": path}));
+                if let Some(trace) = trace {
+                    event = event.trace(trace);
+                }
+                event.emit();
+            }
+            false
+        });
+    }
+}
+
 fn cursor_unstarted_history(
     doc: &SessionDoc,
     current_id: &str,
@@ -7794,6 +8152,7 @@ async fn drive_run(
     // Drop only stale dispatches from prior runs/grants before this run begins.
     inner.clear_stale_auth_tool_dispatches(&chat_id, active_grant_id);
     let mut seen_images = std::collections::HashSet::new();
+    let mut image_activity = ImageActivity::default();
     for entry in doc_ref.read_entries().unwrap_or_default() {
         for part in entry.parts {
             if let MessagePart::Image { id, .. } = part {
@@ -8843,6 +9202,7 @@ async fn drive_run(
                 }
             };
 
+            image_activity.observe(&inner, &chat_id, &raw_event);
             prepared_events.extend(
                 inner
                     .prepare_generated_image(&chat_id, raw_event, &mut seen_images)
@@ -9465,6 +9825,17 @@ async fn drive_run(
             ..
         } = &event
         {
+            let leading_message = lock(&inner.runs)
+                .get(&chat_id)
+                .filter(|run| run.run_id == run_id)
+                .and_then(|run| lock(&run.routed_steers).front().map(|steer| steer.message_id.clone()));
+            if let Some(message_id) = leading_message {
+                let trace = inner.activity_turn_trace(&chat_id, &message_id);
+                if let Some(run) = lock(&inner.runs).get_mut(&chat_id).filter(|run| run.run_id == run_id) {
+                    run.activity_trace = trace.clone();
+                }
+                crate::activity::set_current_trace(trace);
+            }
             inner.publish(&chat_id, &event);
             // A steer boundary means a real prompt owns the turn again — its
             // Done will come; the short self-continued window stands down.
@@ -9906,6 +10277,10 @@ async fn drive_run(
         }
     };
 
+    image_activity.finish(
+        &inner, &chat_id, &[], final_outcome == Some(DoneStatus::Interrupted), true,
+    );
+
     // Revoke the run's CLI grant (and every derived child grant) BEFORE
     // draining final dispatches and revealing any withheld parent/subagent
     // Execs. Grant revocation synchronously closes the dispatch observer gate,
@@ -10226,6 +10601,16 @@ mod tests {
     }
 
     use nia_proto::{HarnessId, RunRequest, SandboxLevel};
+
+    #[test]
+    fn generated_image_tool_aliases_exclude_image_viewing() {
+        for name in ["Generate image", "generate_image", "imagegen", "mcp__imagegen__generate_image"] {
+            assert!(super::is_image_generation_tool(name), "{name}");
+        }
+        for name in ["show_image", "view_image", "read_image_metadata"] {
+            assert!(!super::is_image_generation_tool(name), "{name}");
+        }
+    }
 
     #[tokio::test]
     async fn generated_image_failure_is_sanitized_even_inside_subagents() {
@@ -13551,5 +13936,25 @@ mod tests {
         assert_eq!(sub_chunk.text, "PRE_STEER_OUT");
 
         doc_host.shutdown_workers().await;
+    }
+}
+
+
+fn tool_call_name(call: &nia_proto::agent::ToolCall) -> String {
+    use nia_proto::agent::ToolCall;
+    let cut = |text: &str, n: usize| -> String { text.chars().take(n).collect() };
+    match call {
+        ToolCall::Exec { command } => format!("Exec: {}", cut(command.lines().next().unwrap_or(""), 90)),
+        ToolCall::ReadFile { path } => format!("ReadFile: {path}"),
+        ToolCall::WriteFile { path, .. } => format!("WriteFile: {path}"),
+        ToolCall::EditFile { path, .. } => format!("EditFile: {path}"),
+        ToolCall::ApplyPatch { path } => format!("ApplyPatch: {}", path.as_deref().unwrap_or("")),
+        ToolCall::Search { pattern, .. } => format!("Search: {}", cut(pattern, 60)),
+        ToolCall::Glob { pattern } => format!("Glob: {}", cut(pattern, 60)),
+        ToolCall::WebFetch { url, .. } => format!("WebFetch: {}", cut(url, 90)),
+        ToolCall::WebSearch { query } => format!("WebSearch: {}", cut(query, 60)),
+        ToolCall::Todo { items } => format!("Todo: {} 项", items.len()),
+        ToolCall::Mcp { server, tool, .. } => format!("{server}.{tool}"),
+        ToolCall::Unknown { name, .. } => name.clone(),
     }
 }

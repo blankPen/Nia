@@ -1,26 +1,125 @@
 //! Small, pure follow-up decisions for outcome-driven tickets.
 //!
 //! Nothing here performs I/O. `decide` reads a ticket, a dated observation
-//! and the durable grant, then says whether to wait, verify again, propose a
-//! bounded action, ask a person, or hand the remaining question to the
-//! read-only triage budget. The watcher owns fetching, claiming and sending.
+//! and the Bot's auto-merge switch, then says whether to wait, verify again,
+//! propose a bounded action, ask a person, or hand the remaining question to
+//! the read-only triage budget. The watcher owns fetching, claiming and sending.
 
-// The read-only triage budget and the protected-outcome guard are tested
-// policy contracts; this batch has no model runner or merge path to call them.
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use nia_proto::bot::{OutcomeAutomation, OutcomeGrant, Ticket};
+use nia_bot::MAX_REPAIR_ATTEMPTS_PER_GOAL;
+use nia_proto::bot::Ticket;
 
-use crate::source_control::{CiClassification, DeliveryObservation};
+use crate::source_control::{
+    ChangeRequestError, CiClassification, DeliveryObservation, DeliveryReading,
+};
 
-pub const MAX_REPAIR_ATTEMPTS_PER_GOAL: u32 = 2;
 pub const PROBE_INITIAL: Duration = Duration::from_secs(30);
 pub const PROBE_MAX: Duration = Duration::from_secs(10 * 60);
 pub const PROBE_RATE_LIMITED: Duration = Duration::from_secs(15 * 60);
+
+/// How many consecutive retryable probe results (provider failures or an
+/// unsettled PR/CI state) a verified ticket tolerates before automatic
+/// retrying stops and the wait is handed to a person.
+pub const VERIFY_MAX_ATTEMPTS: u32 = 8;
+/// Once escalated, the patrol re-checks the same source at this slow cadence
+/// so a recovered GitHub or a settled PR can still close the ticket.
+pub const VERIFY_PATROL_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// Why a verified probe could not confirm delivery right now, in the words
+/// shown on the ticket and in its event stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyHold {
+    pub reason: &'static str,
+    pub detail: &'static str,
+}
+
+/// How one probe result should be treated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyDisposition {
+    /// Transient: retry with backoff. `rate_limited` selects the longer,
+    /// fixed provider cooldown.
+    Retry { hold: VerifyHold, rate_limited: bool },
+    /// A configuration, credential or binding problem a retry cannot fix;
+    /// a person has to act first.
+    Human { reason: &'static str, detail: &'static str },
+    /// A concrete observation (Ready, Conflict, Blocked, a code failure, a
+    /// missing required check...). The follow-up table decides it: complete,
+    /// propose a bounded repair, or ask a person. Never auto-retried here.
+    Settled,
+}
+
+/// Classify a failed GitHub read. Timeouts, request failures, malformed
+/// responses and rate limits are transient; a missing `gh`, bad credentials
+/// or a worktree bound to another repository need a person.
+pub fn classify_verify_failure(error: &ChangeRequestError) -> VerifyDisposition {
+    use ChangeRequestError::*;
+    match error {
+        RateLimited => VerifyDisposition::Retry {
+            hold: VerifyHold { reason: "github-rate-limited", detail: "GitHub API 限流，等待冷却后重试" },
+            rate_limited: true,
+        },
+        Timeout => VerifyDisposition::Retry {
+            hold: VerifyHold { reason: "github-timeout", detail: "GitHub 请求超时" },
+            rate_limited: false,
+        },
+        CommandFailed => VerifyDisposition::Retry {
+            hold: VerifyHold { reason: "github-request-failed", detail: "GitHub API 请求失败" },
+            rate_limited: false,
+        },
+        Decode => VerifyDisposition::Retry {
+            hold: VerifyHold { reason: "github-invalid-response", detail: "GitHub 返回了无法解析的响应" },
+            rate_limited: false,
+        },
+        CliUnavailable => VerifyDisposition::Human {
+            reason: "gh-unavailable", detail: "本机未安装或无法运行 gh CLI",
+        },
+        Authentication => VerifyDisposition::Human {
+            reason: "gh-unauthenticated", detail: "gh 未登录或凭据失效",
+        },
+        UnsupportedRepository => VerifyDisposition::Human {
+            reason: "repository-unsupported", detail: "该仓库不支持通过 GitHub 核验",
+        },
+        RepositoryUnavailable => VerifyDisposition::Human {
+            reason: "worktree-repository-mismatch", detail: "工作树与 PR 的仓库或分支绑定不一致",
+        },
+    }
+}
+
+/// Classify a successful provider read. Only an explicitly unsettled state
+/// (draft PR, mergeability still unknown, CI pending or a stale rollup) is
+/// retryable "not updated yet". A missing check, conflict, blocked PR or CI
+/// failure is a concrete outcome and goes to the follow-up table.
+pub fn classify_verify_reading(reading: &DeliveryReading) -> VerifyDisposition {
+    match &reading.observation {
+        DeliveryObservation::Waiting(detail) => match reading.ci {
+            Some(CiClassification::Passing | CiClassification::Missing
+                | CiClassification::CodeFailure | CiClassification::InfrastructureFailure) =>
+                VerifyDisposition::Settled,
+            _ => VerifyDisposition::Retry {
+                hold: VerifyHold { reason: "pr-not-updated", detail },
+                rate_limited: false,
+            },
+        },
+        _ => VerifyDisposition::Settled,
+    }
+}
+
+/// Backoff for the `streak`-th consecutive retryable probe (1-based):
+/// 30s doubling up to 10 minutes, or the fixed 15 minute rate-limit cooldown.
+pub fn verify_retry_delay(streak: u32, rate_limited: bool) -> Duration {
+    if rate_limited {
+        PROBE_RATE_LIMITED
+    } else {
+        PROBE_INITIAL
+            .saturating_mul(1u32 << streak.saturating_sub(1).min(8))
+            .min(PROBE_MAX)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceSource {
@@ -43,6 +142,7 @@ pub enum Freshness {
 pub struct Observation {
     pub ticket_id: String,
     pub goal_revision: u64,
+    pub control_revision: u64,
     pub result_revision: u64,
     pub source: EvidenceSource,
     pub freshness: Freshness,
@@ -54,14 +154,13 @@ pub struct Observation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FollowUpAction {
     RepairConflicts,
-    RepairChecks,
-    RerunChecks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FollowUpDecision {
     /// No action is needed (already satisfied, or another path owns it).
     Wait,
+    Complete { head: String, base: String },
     /// Read the same source again later; never turns into an action by itself.
     Verify,
     /// Ask the existing action service to propose this bounded action.
@@ -78,70 +177,19 @@ fn observation_matches(ticket: &Ticket, observation: &Observation) -> bool {
         && !ticket.archived
         && observation.ticket_id == ticket.id
         && observation.goal_revision == ticket.goal_revision
+        && observation.control_revision == ticket.control_revision
         && observation.result_revision == ticket.result_revision
 }
 
-/// Check the durable grant against this ticket and the exact action. Absent,
-/// expired, mismatched or `Observe` grants all default to "no".
-pub fn grant_allows(
-    grant: Option<&OutcomeGrant>,
-    ticket: &Ticket,
-    repository: Option<&str>,
-    action: FollowUpAction,
-    now: DateTime<Utc>,
-) -> bool {
-    let Some(grant) = grant else {
-        return false;
-    };
-    if grant.bot_id != ticket.bot_id
-        || grant.space_id != ticket.project.space_id
-        || grant.base_branch != ticket.project.base_branch
-        || grant.expires_at.is_some_and(|expires| expires <= now)
-    {
-        return false;
-    }
-    let Some(repository) = repository else {
-        return false;
-    };
-    if !grant.repository.eq_ignore_ascii_case(repository) {
-        return false;
-    }
-    match (grant.mode, action) {
-        (OutcomeAutomation::RepairConflicts, FollowUpAction::RepairConflicts) => true,
-        (
-            OutcomeAutomation::RepairChecks,
-            FollowUpAction::RepairChecks | FollowUpAction::RerunChecks,
-        ) => true,
-        (
-            OutcomeAutomation::RepairBlockers,
-            FollowUpAction::RepairConflicts
-            | FollowUpAction::RepairChecks
-            | FollowUpAction::RerunChecks,
-        ) => true,
-        _ => false,
-    }
-}
-
-/// Merging and publishing are deliberately not representable as a
-/// `FollowUpAction`: they need both a separately configured grant and a
-/// provider condition guarantee. Either missing means no.
-pub fn protected_outcome_permitted(
-    separate_grant: bool,
-    provider_condition_guarantee: bool,
-) -> bool {
-    separate_grant && provider_condition_guarantee
-}
-
-/// The M5 table, with all inputs supplied. `prior_attempts` is the count for
-/// the same goal revision and fault class across head changes and restarts;
-/// a new head alone never resets it. No I/O, model call or worker start here.
+/// The M5 table, with all inputs supplied. `prior_attempts` is the shared count
+/// for the same goal revision across head changes and restarts; a new head
+/// alone never resets it. `auto_merge` is the Bot's single
+/// "允许自动合并 PR" switch. No I/O, model call or worker start here.
 pub fn decide(
     ticket: &Ticket,
     observation: &Observation,
     prior_attempts: u32,
-    grant: Option<&OutcomeGrant>,
-    repository: Option<&str>,
-    now: DateTime<Utc>,
+    auto_merge: bool,
 ) -> FollowUpDecision {
     if !observation_matches(ticket, observation) {
         return FollowUpDecision::Wait;
@@ -156,55 +204,37 @@ pub fn decide(
     }
     if observation.source == EvidenceSource::Checks {
         return match observation.ci {
-            CiClassification::Passing => FollowUpDecision::Wait,
+            CiClassification::Passing => match observation.delivery.as_ref() {
+                Some(DeliveryObservation::Ready { head, base }) => {
+                    FollowUpDecision::Complete { head: head.clone(), base: base.clone() }
+                }
+                _ => FollowUpDecision::Verify,
+            },
             CiClassification::Pending => FollowUpDecision::Verify,
             CiClassification::StaleRevision => FollowUpDecision::Verify,
             CiClassification::Missing => FollowUpDecision::NeedDecision("项目必需检查缺失或未配置"),
-            CiClassification::InfrastructureFailure => {
-                if grant_allows(grant, ticket, repository, FollowUpAction::RerunChecks, now) {
-                    if prior_attempts < MAX_REPAIR_ATTEMPTS_PER_GOAL {
-                        FollowUpDecision::Propose(FollowUpAction::RerunChecks)
-                    } else {
-                        FollowUpDecision::NeedDecision("环境/偶发失败已达到自动重跑上限")
-                    }
-                } else {
-                    FollowUpDecision::NeedDecision("CI 被取消或超时；该项目未授权自动重跑检查")
-                }
-            }
+            CiClassification::InfrastructureFailure =>
+                FollowUpDecision::NeedDecision("检查被取消、超时或未能启动，请确认实际阻塞原因"),
             CiClassification::CodeFailure => {
-                if !grant_allows(grant, ticket, repository, FollowUpAction::RepairChecks, now) {
-                    FollowUpDecision::NeedDecision(
-                        "当前提交的 CI 失败；该项目未授权自动交回 worker",
-                    )
-                } else if prior_attempts >= MAX_REPAIR_ATTEMPTS_PER_GOAL {
-                    FollowUpDecision::NeedDecision("同一目标版本的自动修复次数已达上限")
-                } else {
-                    FollowUpDecision::Propose(FollowUpAction::RepairChecks)
-                }
+                FollowUpDecision::NeedDecision("当前提交的 CI 失败，等待你确认如何处理")
             }
             CiClassification::Unknown => FollowUpDecision::Triage("CI 结果无法安全归类"),
         };
     }
     match observation.delivery.as_ref() {
-        Some(DeliveryObservation::Ready { .. }) => FollowUpDecision::Wait,
+        Some(DeliveryObservation::Ready { .. }) => FollowUpDecision::Verify,
         Some(DeliveryObservation::Conflict { .. }) => {
-            if !grant_allows(
-                grant,
-                ticket,
-                repository,
-                FollowUpAction::RepairConflicts,
-                now,
-            ) {
-                FollowUpDecision::NeedDecision("PR 有冲突；该项目未授权自动续作")
+            if !auto_merge {
+                FollowUpDecision::NeedDecision("PR 有冲突；未允许自动合并 PR，未自动续作")
             } else if prior_attempts >= MAX_REPAIR_ATTEMPTS_PER_GOAL {
                 FollowUpDecision::NeedDecision("同一目标版本的自动修复次数已达上限")
             } else {
                 FollowUpDecision::Propose(FollowUpAction::RepairConflicts)
             }
         }
-        Some(DeliveryObservation::Waiting(note)) => FollowUpDecision::Triage(note),
+        Some(DeliveryObservation::Waiting(_)) => FollowUpDecision::Verify,
         Some(DeliveryObservation::Blocked(note)) => FollowUpDecision::NeedDecision(note),
-        None => FollowUpDecision::Triage("没有可用的 PR 观察"),
+        None => FollowUpDecision::Verify,
     }
 }
 
@@ -282,36 +312,68 @@ impl ProbeTracker {
         if token.epoch != self.epoch || self.in_flight != Some(token.generation) {
             return false;
         }
+        let delay = self.delay_for(outcome);
+        self.complete_after(token, outcome, delay, now)
+    }
+
+    /// Account one completion with a delay chosen by the caller (the durable
+    /// verified-retry policy), keeping the same token/epoch guards.
+    pub fn complete_after(
+        &mut self,
+        token: ProbeToken,
+        outcome: ProbeOutcome,
+        delay: Duration,
+        now: Instant,
+    ) -> bool {
+        if token.epoch != self.epoch || self.in_flight != Some(token.generation) {
+            return false;
+        }
         self.in_flight = None;
         self.applied = token.generation;
-        let delay = match outcome {
+        self.observe(outcome);
+        self.next_at = Some(now + delay);
+        true
+    }
+
+    /// Resume pacing after a restart: the next probe is due at `at`.
+    pub fn defer_until(&mut self, at: Instant) {
+        self.next_at = Some(at);
+    }
+
+    fn delay_for(&self, outcome: ProbeOutcome) -> Duration {
+        match outcome {
+            ProbeOutcome::Changed => self.initial,
+            ProbeOutcome::Unchanged => self
+                .initial
+                .saturating_mul(1u32 << self.unchanged.min(8))
+                .min(self.maximum),
+            ProbeOutcome::Failed => self
+                .initial
+                .saturating_mul(1u32 << self.failures.min(8))
+                .min(self.maximum),
+            ProbeOutcome::RateLimited => PROBE_RATE_LIMITED,
+        }
+    }
+
+    fn observe(&mut self, outcome: ProbeOutcome) {
+        match outcome {
             ProbeOutcome::Changed => {
                 self.failures = 0;
                 self.unchanged = 0;
-                self.initial
             }
             ProbeOutcome::Unchanged => {
                 self.failures = 0;
                 self.unchanged = self.unchanged.saturating_add(1);
-                self.initial
-                    .saturating_mul(1u32 << self.unchanged.saturating_sub(1).min(8))
-                    .min(self.maximum)
             }
             ProbeOutcome::Failed => {
                 self.failures = self.failures.saturating_add(1);
                 self.unchanged = 0;
-                self.initial
-                    .saturating_mul(1u32 << self.failures.saturating_sub(1).min(8))
-                    .min(self.maximum)
             }
             ProbeOutcome::RateLimited => {
                 self.failures = self.failures.saturating_add(1);
                 self.unchanged = 0;
-                PROBE_RATE_LIMITED
             }
-        };
-        self.next_at = Some(now + delay);
-        true
+        }
     }
 
     pub fn due_in(&self, now: Instant) -> Option<Duration> {
@@ -477,22 +539,11 @@ mod tests {
         }
     }
 
-    fn grant(mode: OutcomeAutomation) -> OutcomeGrant {
-        OutcomeGrant {
-            bot_id: "bot".into(),
-            space_id: "space".into(),
-            repository: "acme/nia".into(),
-            base_branch: "main".into(),
-            mode,
-            revision: 1,
-            expires_at: None,
-        }
-    }
-
     fn observation(ci: CiClassification) -> Observation {
         Observation {
             ticket_id: "NIA-1".into(),
             goal_revision: 2,
+            control_revision: ticket().control_revision,
             result_revision: 3,
             source: EvidenceSource::Checks,
             freshness: Freshness::Fresh,
@@ -503,156 +554,85 @@ mod tests {
     }
 
     #[test]
-    fn absent_expired_and_wrong_scope_grants_do_not_authorize() {
-        let ticket = ticket();
-        let now = Utc::now();
-        assert!(!grant_allows(
-            None,
-            &ticket,
-            Some("acme/nia"),
-            FollowUpAction::RepairChecks,
-            now
-        ));
-        let mut expired = grant(OutcomeAutomation::RepairChecks);
-        expired.expires_at = Some(now - chrono::Duration::seconds(1));
-        assert!(!grant_allows(
-            Some(&expired),
-            &ticket,
-            Some("acme/nia"),
-            FollowUpAction::RepairChecks,
-            now
-        ));
-        assert!(!grant_allows(
-            Some(&grant(OutcomeAutomation::Observe)),
-            &ticket,
-            Some("acme/nia"),
-            FollowUpAction::RepairChecks,
-            now
-        ));
-        assert!(!grant_allows(
-            Some(&grant(OutcomeAutomation::RepairChecks)),
-            &ticket,
-            Some("other/nia"),
-            FollowUpAction::RepairChecks,
-            now
-        ));
-        assert!(grant_allows(
-            Some(&grant(OutcomeAutomation::RepairChecks)),
-            &ticket,
-            Some("ACME/NIA"),
-            FollowUpAction::RerunChecks,
-            now
-        ));
-    }
-
-    #[test]
-    fn merge_and_publish_fail_closed_without_both_conditions() {
-        assert!(!protected_outcome_permitted(false, false));
-        assert!(!protected_outcome_permitted(true, false));
-        assert!(!protected_outcome_permitted(false, true));
-        assert!(protected_outcome_permitted(true, true));
-    }
-
-    #[test]
     fn decisions_never_turn_stale_unknown_or_worker_claims_into_actions() {
         let ticket = ticket();
-        let now = Utc::now();
-        let g = grant(OutcomeAutomation::RepairChecks);
         let mut o = observation(CiClassification::CodeFailure);
         o.freshness = Freshness::Stale;
-        assert_eq!(
-            decide(&ticket, &o, 0, Some(&g), Some("acme/nia"), now),
-            FollowUpDecision::Verify
-        );
+        assert_eq!(decide(&ticket, &o, 0, true), FollowUpDecision::Verify);
         o.freshness = Freshness::Unknown;
-        assert_eq!(
-            decide(&ticket, &o, 0, Some(&g), Some("acme/nia"), now),
-            FollowUpDecision::Verify
-        );
+        assert_eq!(decide(&ticket, &o, 0, true), FollowUpDecision::Verify);
         let mut worker = observation(CiClassification::Passing);
         worker.source = EvidenceSource::WorkerReport;
-        assert_eq!(
-            decide(&ticket, &worker, 0, Some(&g), Some("acme/nia"), now),
-            FollowUpDecision::Wait
-        );
+        assert_eq!(decide(&ticket, &worker, 0, true), FollowUpDecision::Wait);
         let mut old = observation(CiClassification::CodeFailure);
         old.goal_revision = 1;
+        assert_eq!(decide(&ticket, &old, 0, true), FollowUpDecision::Wait);
         assert_eq!(
-            decide(&ticket, &old, 0, Some(&g), Some("acme/nia"), now),
-            FollowUpDecision::Wait
-        );
-        assert_eq!(
-            decide(
-                &ticket,
-                &observation(CiClassification::Unknown),
-                0,
-                Some(&g),
-                Some("acme/nia"),
-                now
-            ),
+            decide(&ticket, &observation(CiClassification::Unknown), 0, true),
             FollowUpDecision::Triage("CI 结果无法安全归类")
         );
     }
 
     #[test]
-    fn ci_classification_can_retry_only_with_grant_and_budget() {
+    fn only_current_passing_checks_with_ready_evidence_can_complete() {
         let ticket = ticket();
-        let now = Utc::now();
-        let g = grant(OutcomeAutomation::RepairChecks);
+        let mut reading = observation(CiClassification::Passing);
+        assert_eq!(decide(&ticket, &reading, 0, false), FollowUpDecision::Verify);
+        let (head, base) = ("a".repeat(40), "b".repeat(40));
+        reading.delivery = Some(DeliveryObservation::Ready { head: head.clone(), base: base.clone() });
+        assert_eq!(decide(&ticket, &reading, 0, false), FollowUpDecision::Complete { head, base });
+        reading.control_revision += 1;
+        assert_eq!(decide(&ticket, &reading, 0, false), FollowUpDecision::Wait);
+    }
+
+    #[test]
+    fn a_draft_or_other_pr_wait_does_not_start_triage() {
+        let ticket = ticket();
+        let mut reading = observation(CiClassification::Unknown);
+        reading.source = EvidenceSource::PullRequest;
+        reading.delivery = Some(DeliveryObservation::Waiting("草稿"));
+        assert_eq!(decide(&ticket, &reading, 0, true), FollowUpDecision::Verify);
+    }
+
+    #[test]
+    fn ci_failure_is_reported_even_when_auto_merge_is_allowed() {
+        let ticket = ticket();
         assert_eq!(
-            decide(
-                &ticket,
-                &observation(CiClassification::CodeFailure),
-                0,
-                Some(&g),
-                Some("acme/nia"),
-                now
-            ),
-            FollowUpDecision::Propose(FollowUpAction::RepairChecks)
+            decide(&ticket, &observation(CiClassification::CodeFailure), 0, true),
+            FollowUpDecision::NeedDecision("当前提交的 CI 失败，等待你确认如何处理")
         );
         assert_eq!(
-            decide(
-                &ticket,
-                &observation(CiClassification::CodeFailure),
-                2,
-                Some(&g),
-                Some("acme/nia"),
-                now
-            ),
-            FollowUpDecision::NeedDecision("同一目标版本的自动修复次数已达上限")
+            decide(&ticket, &observation(CiClassification::CodeFailure), 0, false),
+            FollowUpDecision::NeedDecision("当前提交的 CI 失败，等待你确认如何处理")
         );
-        assert!(matches!(
-            decide(
-                &ticket,
-                &observation(CiClassification::CodeFailure),
-                0,
-                None,
-                Some("acme/nia"),
-                now
-            ),
-            FollowUpDecision::NeedDecision(_)
-        ));
         assert_eq!(
-            decide(
-                &ticket,
-                &observation(CiClassification::StaleRevision),
-                0,
-                Some(&g),
-                Some("acme/nia"),
-                now
-            ),
+            decide(&ticket, &observation(CiClassification::StaleRevision), 0, true),
             FollowUpDecision::Verify
         );
         assert_eq!(
-            decide(
-                &ticket,
-                &observation(CiClassification::Missing),
-                0,
-                Some(&g),
-                Some("acme/nia"),
-                now
-            ),
+            decide(&ticket, &observation(CiClassification::Missing), 0, true),
             FollowUpDecision::NeedDecision("项目必需检查缺失或未配置")
+        );
+    }
+
+    #[test]
+    fn conflicts_are_repaired_only_when_auto_merge_is_allowed_and_within_budget() {
+        let ticket = ticket();
+        let mut reading = observation(CiClassification::Unknown);
+        reading.source = EvidenceSource::PullRequest;
+        reading.ci = CiClassification::Unknown;
+        reading.delivery = Some(DeliveryObservation::Conflict {
+            head: "a".repeat(40),
+            base: "b".repeat(40),
+        });
+        assert!(matches!(
+            decide(&ticket, &reading, 0, false),
+            FollowUpDecision::NeedDecision(note) if note.contains("未允许自动合并")
+        ));
+        assert_eq!(decide(&ticket, &reading, 0, true), FollowUpDecision::Propose(FollowUpAction::RepairConflicts));
+        assert_eq!(
+            decide(&ticket, &reading, 2, true),
+            FollowUpDecision::NeedDecision("同一目标版本的自动修复次数已达上限")
         );
     }
 
@@ -691,6 +671,99 @@ mod tests {
         assert!(!after.complete(old, ProbeOutcome::Changed, now));
         assert!(after.complete(fresh, ProbeOutcome::Changed, now));
         assert!(!before.complete(fresh, ProbeOutcome::Changed, now));
+    }
+
+    #[test]
+    fn verified_retry_policy_separates_transient_failures_from_human_blockers() {
+        use ChangeRequestError::*;
+        for (error, reason) in [
+            (Timeout, "github-timeout"),
+            (CommandFailed, "github-request-failed"),
+            (Decode, "github-invalid-response"),
+            (RateLimited, "github-rate-limited"),
+        ] {
+            match classify_verify_failure(&error) {
+                VerifyDisposition::Retry { hold, rate_limited } => {
+                    assert_eq!(hold.reason, reason);
+                    assert_eq!(rate_limited, matches!(error, RateLimited));
+                }
+                other => panic!("{error} should be retryable, got {other:?}"),
+            }
+        }
+        for (error, reason) in [
+            (CliUnavailable, "gh-unavailable"),
+            (Authentication, "gh-unauthenticated"),
+            (UnsupportedRepository, "repository-unsupported"),
+            (RepositoryUnavailable, "worktree-repository-mismatch"),
+        ] {
+            match classify_verify_failure(&error) {
+                VerifyDisposition::Human { reason: actual, detail } => {
+                    assert_eq!(actual, reason);
+                    assert!(!detail.is_empty());
+                }
+                other => panic!("{error} needs a person, got {other:?}"),
+            }
+        }
+        // Backoff grows 30s → 10 min and never exceeds the cap; a rate limit
+        // waits out the provider cooldown instead.
+        assert_eq!(verify_retry_delay(1, false), Duration::from_secs(30));
+        assert_eq!(verify_retry_delay(2, false), Duration::from_secs(60));
+        assert_eq!(verify_retry_delay(3, false), Duration::from_secs(120));
+        assert_eq!(verify_retry_delay(6, false), PROBE_MAX);
+        assert_eq!(verify_retry_delay(1, true), PROBE_RATE_LIMITED);
+        assert_eq!(verify_retry_delay(7, true), PROBE_RATE_LIMITED);
+        assert!(verify_retry_delay(VERIFY_MAX_ATTEMPTS, false) <= PROBE_MAX);
+    }
+
+    #[test]
+    fn verified_reading_retries_only_unsettled_states_not_real_conflicts_or_failures() {
+        let reading = |observation: DeliveryObservation, ci: Option<CiClassification>| DeliveryReading {
+            repository_id: "R".into(),
+            pull_request_id: "PR".into(),
+            observation,
+            ci,
+            head: None,
+            base: None,
+            check_counts: Default::default(),
+            check_signals: vec![],
+        };
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        // Not updated yet: pending CI, stale rollup, draft, unknown mergeability.
+        for pending in [
+            reading(DeliveryObservation::Waiting("等待当前 PR 提交的 CI"), Some(CiClassification::Pending)),
+            reading(DeliveryObservation::Waiting("CI 结果属于旧提交，等待当前提交的检查"), Some(CiClassification::StaleRevision)),
+            reading(DeliveryObservation::Waiting("等待 PR 退出草稿状态"), Some(CiClassification::Unknown)),
+            reading(DeliveryObservation::Waiting("等待 GitHub 确认当前提交是否有冲突"), Some(CiClassification::Unknown)),
+        ] {
+            assert!(matches!(
+                classify_verify_reading(&pending),
+                VerifyDisposition::Retry { hold: VerifyHold { reason: "pr-not-updated", .. }, rate_limited: false }
+            ));
+        }
+        // Concrete outcomes are never auto-retried here.
+        for settled in [
+            reading(DeliveryObservation::Ready { head: head.clone(), base: base.clone() }, Some(CiClassification::Passing)),
+            reading(DeliveryObservation::Conflict { head: head.clone(), base: base.clone() }, None),
+            reading(DeliveryObservation::Blocked("当前 PR 提交的 CI 未通过"), Some(CiClassification::CodeFailure)),
+            reading(DeliveryObservation::Waiting("当前提交还没有可核验的 CI 检查"), Some(CiClassification::Missing)),
+        ] {
+            assert_eq!(classify_verify_reading(&settled), VerifyDisposition::Settled, "{settled:?}");
+        }
+    }
+
+    #[test]
+    fn explicit_probe_delay_and_defer_keep_the_tracker_guards() {
+        let now = Instant::now();
+        let mut tracker = ProbeTracker::new();
+        tracker.defer_until(now + Duration::from_secs(90));
+        assert!(tracker.try_begin(now).is_none());
+        let due = tracker.try_begin(now + Duration::from_secs(90)).unwrap();
+        assert!(tracker.complete_after(due, ProbeOutcome::Failed, Duration::from_secs(600), now + Duration::from_secs(90)));
+        assert_eq!(tracker.due_in(now + Duration::from_secs(90)), Some(Duration::from_secs(600)));
+        let again = tracker.try_begin(now + Duration::from_secs(690)).unwrap();
+        assert!(!tracker.complete_after(due, ProbeOutcome::Failed, Duration::ZERO, now + Duration::from_secs(690)));
+        assert!(tracker.complete_after(again, ProbeOutcome::Failed, Duration::from_secs(600), now + Duration::from_secs(690)));
     }
 
     #[test]

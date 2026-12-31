@@ -69,6 +69,7 @@ local ROUTES = {
 	plugin = "/plugin/:plugin/:page",
 	bots = "/bots/:tab",
 	usage = "/usage",
+	scheduled = "/scheduled",
 }
 -- The router, made by the shell as it's built (`M.make`, from the app's
 -- script, which runs again on every reload) rather than as this module
@@ -101,12 +102,34 @@ local function parse(path: string): Route
 	if path == "/usage" then
 		return { name = "usage", params = {}, path = path }
 	end
+	if path == "/scheduled" then
+		return { name = "scheduled", params = {}, path = path }
+	end
 	return { name = "home", params = {}, path = "/" }
 end
 -- Where it was left, across a relaunch: the chats' route as a path (a
 -- session, a new chat, a plugin's page; never settings, which is over the
 -- chats: their place under it stands), saved as it moves. Nil before any.
 local last = ui.persist("shell_last_route", nil :: string?)
+-- The ticket whose worker chat `id` is, if it is one: a worker chat is a
+-- tab of its Bot's home chat, not a session of the left page, and is never
+-- what the window comes back to on launch (screens/bots/worker_left opens
+-- it on the left as a temporary view).
+local function worker_ticket(id: string?): any?
+	if type(id) ~= "string" or id == "" then
+		return nil
+	end
+	local ok, bots = pcall(require, "@account/bots")
+	if not ok or not bots then
+		return nil
+	end
+	for _, t in bots.tickets:peek() do
+		if t.workerChatId == id then
+			return t
+		end
+	end
+	return nil
+end
 -- Where the launch started: where it was left (nil, never saved), read
 -- once a launch (a named state: a reload keeps the launch's), so the launch
 -- can tell whether it has moved since (`M.launched`).
@@ -116,7 +139,7 @@ local function saved(): string?
 		return nil
 	end
 	local r = parse(p)
-	return if r.name == "settings" or r.name == "bots" or r.name == "usage" then nil else r.path
+	return if r.name == "settings" or r.name == "bots" or r.name == "usage" or r.name == "scheduled" then nil else r.path
 end
 local start = ui.state("shell_launch_start", saved() or "")
 -- Where it is, across a reload of the scripts; a launch starts where it
@@ -321,6 +344,8 @@ local where = steady(function(): Current
 		return { name = "bots", tab = r.params.tab }
 	elseif r.name == "usage" then
 		return { name = "usage" }
+	elseif r.name == "scheduled" then
+		return { name = "scheduled" }
 	end
 	local p = chosen:get()
 	-- A chosen project since deleted: none chosen.
@@ -334,7 +359,7 @@ M.current = where
 -- A route over the chats (settings' pages, the Bots screens): a page of its
 -- own, its chat route held under it.
 local function over(r: Current): boolean
-	return r.name == "settings" or r.name == "bots" or r.name == "usage"
+	return r.name == "settings" or r.name == "bots" or r.name == "usage" or r.name == "scheduled"
 end
 -- Where the chats are: the route's, or, while settings shows (a page of
 -- its own over the window), the chat route it was opened from, held, so
@@ -517,6 +542,16 @@ ui.effect(function()
 	end
 	if r.name == "session" then
 		local id = r.params.id
+		-- (A worker chat left open is not restored as the page's session:
+		-- back to its Bot's main chat, with the worker's tab in the panel.)
+		local ticket = worker_ticket(id)
+		if ticket then
+			local ok, open_worker = pcall(require, "@app/screens/bots/open_worker")
+			if ok and open_worker and open_worker.open(ticket) then
+				M.launched:set(true)
+				return
+			end
+		end
 		for _, c in now.chats do
 			if c.id == id then
 				M.launched:set(true)
@@ -557,6 +592,11 @@ end)
 ui.effect(function()
 	local r = here()
 	if not M.launched:get() or over(r) then
+		return
+	end
+	-- (A worker chat shown on the left is temporary: never saved as where
+	-- the window was left, so a relaunch never reopens it as a session.)
+	if r.name == "session" and worker_ticket(r.params.id) then
 		return
 	end
 	if last:peek() ~= r.path then
@@ -831,6 +871,32 @@ function M.usage()
 		return
 	end
 	go("usage")
+end
+
+-- To the scheduled tasks page, over the chats (the sidebar stays beside it):
+-- one page, a step back from it is back to the chats.
+function M.scheduled()
+	if at().name == "scheduled" then
+		return
+	end
+	go("scheduled")
+end
+
+-- Out of the scheduled tasks page, back where the chats were.
+function M.leave_scheduled()
+	if at().name ~= "scheduled" then
+		return
+	end
+	if router and router.can_back:peek() then
+		router.back()
+		return
+	end
+	local c = M.chat:peek()
+	if c.name == "session" and c.session then
+		go("session", { id = c.session })
+	else
+		go("home")
+	end
 end
 
 -- Out of the usage page, back where the chats were (a step back, so forward

@@ -2007,6 +2007,27 @@ impl DocHost {
         let _ = self.inner.bot_host.set(host);
     }
 
+    pub(crate) fn activity_turn_trace(&self, chat_id: &str, message_id: &str) -> String {
+        if let Some(attempt) = message_id.strip_prefix(crate::bot::frontdesk::WORKER_PACKET) {
+            return self.inner.bot_host.get().map_or_else(
+                || crate::activity::dispatch_trace(attempt),
+                |host| crate::bot::dispatch::attempt_trace(host.store(), attempt),
+            );
+        }
+        if let Some(host) = self.inner.bot_host.get()
+            && let Ok(Some(turn)) = host.store().channel_turn(message_id)
+            && turn.chat_id == chat_id
+        {
+            return crate::activity::channel_trace(&turn.binding_id, &turn.external_message_id);
+        }
+        if let Some(host) = self.inner.bot_host.get()
+            && let Ok(Some(task)) = host.store().task_for_chat(chat_id)
+        {
+            return format!("task-{}", task.id);
+        }
+        crate::activity::message_trace(chat_id, message_id)
+    }
+
     pub fn device_id(&self) -> &str {
         &self.inner.config.device_id
     }
@@ -4586,7 +4607,53 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        let id = if matches!(payload, SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. })
+            && !matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. })
+            && self.is_bot_chat_row(chat_id)
+        {
+            format!("desk-bot-command-{}", new_id())
+        } else {
+            new_id()
+        };
+        self.queue_command_with_identity(chat_id, payload, transfers, id)
+    }
+
+    pub(crate) fn queue_ticket_control(
+        &self,
+        ticket: &nia_proto::bot::Ticket,
+        chat_id: &str,
+        mut payload: SessionCommandPayload,
+    ) -> Result<String, EngineError> {
+        let id = format!("{}{}", crate::bot::frontdesk::worker_control_prefix(ticket), new_id());
+        if let SessionCommandPayload::Steer { message_id, .. } = &mut payload {
+            *message_id = Some(id.clone());
+        }
+        self.queue_command_with_identity(chat_id, payload, Vec::new(), id)
+    }
+
+    fn queue_command_with_identity(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        id: String,
+    ) -> Result<String, EngineError> {
         let mut payload = payload;
+        let sender = self.trusted_message_sender(chat_id)?;
+        if !id.starts_with(crate::bot::frontdesk::WORKER_CONTROL) {
+            let message_id = match &payload {
+                SessionCommandPayload::Run { message_id, .. } => Some(message_id.as_str()),
+                SessionCommandPayload::Steer { message_id: Some(message_id), .. } => {
+                    Some(message_id.as_str())
+                }
+                _ => None,
+            };
+            if message_id.is_some_and(crate::bot::frontdesk::is_forged_internal_id) {
+                return Err(EngineError::Other(
+                    "这个消息 ID 由引擎保留，调用方不能指定。".into(),
+                ));
+            }
+        }
         if self.agent_to_bot(chat_id) {
             // A peer agent can send context, never a new user authorization.
             match &mut payload {
@@ -4599,13 +4666,21 @@ impl DocHost {
                 _ => {}
             }
         }
+        if id.starts_with("desk-bot-command-")
+            && let SessionCommandPayload::Steer { message_id, .. } = &mut payload
+            && message_id.is_none()
+        {
+            *message_id = Some(new_id());
+        }
         tracing::debug!(target: "first_word", chat = %chat_id, "queue command");
         let handle = self.open(chat_id)?;
         let is_message = matches!(
             payload,
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         );
-        let id = new_id();
+        if is_message && !id.starts_with(crate::bot::frontdesk::WORKER_CONTROL) {
+            self.require_direct_bot_message(chat_id)?;
+        }
         let now = now_ms();
         let based_on = handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
             turn_id: Some(m.id.clone()),
@@ -4614,7 +4689,7 @@ impl DocHost {
         let entry = SessionCommandEntry {
             id: id.clone(),
             payload,
-            issued_by: self.inner.config.device_id.clone(),
+            issued_by: sender.clone(),
             issued_at: now,
             based_on,
             expires_at: Some(now + nia_doc::COMMAND_DEFAULT_TTL_MS),
@@ -4623,16 +4698,29 @@ impl DocHost {
         };
         let intake = match &entry.payload {
             SessionCommandPayload::Run { message_id, request, .. } => {
-                self.admit_bot_request(chat_id, message_id, &request.prompt, &request.attachments)?
+                self.admit_bot_request(chat_id, message_id, &request.prompt, &request.attachments, &sender)?
             }
             SessionCommandPayload::Steer { message_id: Some(message_id), prompt } => {
                 let attachments = crate::uploads::attachment_lines_in(prompt);
-                self.admit_bot_request(chat_id, message_id, prompt, &attachments)?
+                self.admit_bot_request(chat_id, message_id, prompt, &attachments, &sender)?
             }
             _ => None,
         };
         handle.doc.queue_command(&entry)?;
         self.complete_desktop_intake(&handle, intake)?;
+        let activity_message = match &entry.payload {
+            SessionCommandPayload::Run { message_id, .. } => Some(message_id.as_str()),
+            SessionCommandPayload::Steer { message_id, .. } => Some(message_id.as_deref().unwrap_or(&entry.id)),
+            _ => None,
+        };
+        if let Some(message_id) = activity_message {
+            self.record_queue_admission(
+                chat_id,
+                message_id,
+                "会话命令已入队",
+                serde_json::json!({"commandId": entry.id, "messageId": message_id}),
+            );
+        }
         // Sending a message revives an archived chat: the user is acting in it
         // again, so the LWW row flips back to active on every device. Best-
         // effort — the command itself is durable regardless.
@@ -4726,12 +4814,17 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<nia_proto::ChatConfig>,
     ) -> Result<String, EngineError> {
+        let sender = self.trusted_message_sender(chat_id)?;
         let id = if self.agent_to_bot(chat_id) {
             crate::bot::frontdesk::notice_id()
+        } else if !matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. })
+            && self.is_bot_chat_row(chat_id)
+        {
+            format!("desk-bot-row-{}", new_id())
         } else {
             new_id()
         };
-        self.queue_row(
+        self.queue_row_as(
             chat_id,
             text,
             attachments,
@@ -4739,15 +4832,19 @@ impl DocHost {
             transfers,
             config,
             id,
+            sender,
         )
     }
 
     fn agent_to_bot(&self, chat_id: &str) -> bool {
         matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. })
-            && self
-                .workspace()
-                .and_then(|ws| ws.chat(chat_id).ok().flatten())
-                .is_some_and(|chat| chat.bot_id.is_some())
+            && self.is_bot_chat_row(chat_id)
+    }
+
+    fn is_bot_chat_row(&self, chat_id: &str) -> bool {
+        self.workspace()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten())
+            .is_some_and(|chat| chat.bot_id.is_some())
     }
 
     /// Queue an engine wake without steering over an ongoing user request.
@@ -4757,7 +4854,8 @@ impl DocHost {
         chat_id: &str,
         text: &str,
     ) -> Result<String, EngineError> {
-        self.queue_row(
+        let sender = self.trusted_message_sender(chat_id)?;
+        self.queue_row_as(
             chat_id,
             text,
             Vec::new(),
@@ -4765,6 +4863,7 @@ impl DocHost {
             Vec::new(),
             None,
             crate::bot::frontdesk::notice_id(),
+            sender,
         )
     }
 
@@ -4775,15 +4874,39 @@ impl DocHost {
         &self,
         chat_id: &str,
         text: &str,
+        message_id: String,
     ) -> Result<String, EngineError> {
-        self.queue_row(
+        let sender = self.trusted_message_sender(chat_id)?;
+        self.queue_row_as(
             chat_id,
             text,
             Vec::new(),
             true,
             Vec::new(),
             None,
-            crate::bot::frontdesk::heartbeat_id(),
+            message_id,
+            sender,
+        )
+    }
+
+    /// Queue a scheduled task run's instruction in the run's own chat. It
+    /// carries its own message id prefix (`bot-scheduled-`), so it is never
+    /// mistaken for a user message and has no dispatch authority.
+    pub(crate) fn queue_scheduled_task(
+        &self,
+        chat_id: &str,
+        text: &str,
+    ) -> Result<String, EngineError> {
+        let sender = self.trusted_message_sender(chat_id)?;
+        self.queue_row_as(
+            chat_id,
+            text,
+            Vec::new(),
+            true,
+            Vec::new(),
+            None,
+            crate::bot::frontdesk::scheduled_id(),
+            sender,
         )
     }
 
@@ -4805,7 +4928,17 @@ impl DocHost {
             && !handle.doc.read_entries_shared()?.iter().any(|entry| entry.id == *id)
         {
             check()?;
-            self.queue_row(chat_id, text, Vec::new(), false, Vec::new(), None, id.clone())?;
+            let sender = self.trusted_message_sender(chat_id)?;
+            self.queue_row_as(
+                chat_id,
+                text,
+                Vec::new(),
+                false,
+                Vec::new(),
+                None,
+                id.clone(),
+                sender,
+            )?;
         }
         self.flush_intake_doc(&handle)?;
         store.finish_request_handoff(&request.id, None)
@@ -4822,7 +4955,8 @@ impl DocHost {
         hold_for_turn_end: bool,
         id: String,
     ) -> Result<String, EngineError> {
-        self.queue_row(
+        let sender = self.trusted_message_sender(chat_id)?;
+        self.queue_row_as(
             chat_id,
             text,
             attachments,
@@ -4830,11 +4964,12 @@ impl DocHost {
             Vec::new(),
             None,
             id,
+            sender,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn queue_row(
+    fn queue_row_as(
         &self,
         chat_id: &str,
         text: &str,
@@ -4843,15 +4978,23 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<nia_proto::ChatConfig>,
         id: String,
+        sender: String,
     ) -> Result<String, EngineError> {
-        let intake = self.admit_bot_request(chat_id, &id, text, &attachments)?;
+        if !crate::bot::frontdesk::is_internal_id(&id) {
+            self.require_direct_bot_message(chat_id)?;
+        }
+        let intake = if id.starts_with("desk-bot-row-") {
+            None
+        } else {
+            self.admit_bot_request(chat_id, &id, text, &attachments, &sender)?
+        };
         let handle = self.open(chat_id)?;
         let item = QueuedMessage {
             id: id.clone(),
             text: queued_row_text(text, !attachments.is_empty()).to_string(),
             attachments,
             hold_for_turn_end,
-            issued_by: self.inner.config.device_id.clone(),
+            issued_by: sender,
             issued_at: now_ms(),
             edited_at: None,
             delivery_gate: None,
@@ -4859,6 +5002,12 @@ impl DocHost {
         };
         handle.doc.push_queued(&item)?;
         self.complete_desktop_intake(&handle, intake)?;
+        self.record_queue_admission(
+            chat_id,
+            &id,
+            "消息已进入会话队列",
+            serde_json::json!({"messageId": id, "attachments": item.attachments.len()}),
+        );
         handle.publish_queue();
         self.spawn_row_transfers(chat_id, transfers);
         // Same reasoning as a command: the user is acting in this chat again.
@@ -4867,17 +5016,95 @@ impl DocHost {
         Ok(id)
     }
 
+    fn device_is_registered(&self, device_id: &str) -> Result<bool, EngineError> {
+        if device_id == self.device_id() {
+            return Ok(true);
+        }
+        let workspace = self
+            .workspace()
+            .ok_or_else(|| EngineError::Other("workspace not attached".into()))?;
+        Ok(workspace.read_devices()?.iter().any(|device| device.id == device_id))
+    }
+
+    fn trusted_message_sender(&self, chat_id: &str) -> Result<String, EngineError> {
+        let bot_chat = self.is_bot_chat_row(chat_id);
+        match nia_rpc::caller() {
+            nia_rpc::Caller::Local => Ok(self.device_id().to_owned()),
+            nia_rpc::Caller::Peer { device: Some(device) } => {
+                if !self.device_is_registered(&device)? {
+                    return Err(EngineError::Other(
+                        "无法确认对端设备，请重新连接后重试。".into(),
+                    ));
+                }
+                Ok(device)
+            }
+            nia_rpc::Caller::Peer { device: None } if bot_chat => Err(EngineError::Other(
+                "无法确认对端设备，请重新连接后重试。".into(),
+            )),
+            nia_rpc::Caller::Peer { device: None } => Ok(self.device_id().to_owned()),
+            nia_rpc::Caller::Agent { .. } => Ok(self.device_id().to_owned()),
+        }
+    }
+
+    fn require_direct_bot_message(&self, chat_id: &str) -> Result<(), EngineError> {
+        let Some(host) = self.inner.bot_host.get() else { return Ok(()); };
+        let store = host.store();
+        if store.heartbeat_session(chat_id)?.is_some() {
+            return Err(EngineError::Other("心跳会话仅用于查看记录，不能直接发送消息。".into()));
+        }
+        let Some(ticket) = store.ticket_for_worker_chat(chat_id)? else { return Ok(()); };
+        if ticket.status.is_closed() {
+            return Err(EngineError::Other(format!("工单 {} 已结束；后续工作请新建工单。", ticket.id)));
+        }
+        if ticket.paused || ticket.archived {
+            return Err(EngineError::Other(format!("工单 {} 已暂停或归档；请先在工单中恢复。", ticket.id)));
+        }
+        if store.unresolved_outcome_action(&ticket.id)?.is_some() {
+            return Err(EngineError::Other(format!("工单 {} 有未核对的动作；请先核对再发送。", ticket.id)));
+        }
+        // A worker waiting on its own review is resumable through a direct
+        // message; only a paused, stopped, completed, or verified-gated ticket
+        // fails closed here.
+        if !ticket.status.is_running()
+            && !(ticket.status == nia_proto::bot::TicketStatus::Waiting
+                && !ticket.paused
+                && ticket.completion_policy != nia_proto::bot::TicketCompletionPolicy::VerifiedPullRequest)
+            && !self.sessions().is_some_and(|sessions| sessions.turn_in_flight(chat_id))
+        {
+            return Err(EngineError::Other(format!("工单 {} 当前未在执行；请先在工单中重试。", ticket.id)));
+        }
+        Ok(())
+    }
+
     fn admit_bot_request(
         &self,
         chat_id: &str,
         message_id: &str,
         text: &str,
         attachments: &[String],
+        sender: &str,
     ) -> Result<Option<String>, EngineError> {
-        if !nia_rpc::caller().is_local()
+        if !matches!(
+            nia_rpc::caller(),
+            nia_rpc::Caller::Local | nia_rpc::Caller::Peer { .. }
+        )
             || !self.is_host(chat_id)
             || crate::bot::frontdesk::is_internal_id(message_id)
         {
+            return Ok(None);
+        }
+        self.record_desktop_bot_request(chat_id, message_id, text, attachments, sender)
+    }
+
+    fn record_desktop_bot_request(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        text: &str,
+        attachments: &[String],
+        sender: &str,
+    ) -> Result<Option<String>, EngineError> {
+        if crate::bot::frontdesk::is_internal_id(message_id) {
             return Ok(None);
         }
         let Some(host) = self.inner.bot_host.get() else {
@@ -4891,19 +5118,26 @@ impl DocHost {
         let workspace = self.workspace().ok_or_else(|| {
             EngineError::Other("bot intake: workspace not attached".into())
         })?;
+        if sender != self.device_id()
+            && !workspace.read_devices()?.iter().any(|device| device.id == sender)
+        {
+            return Err(EngineError::Other("无法确认 Bot 消息的发送设备，请重新发送。".into()));
+        }
         let words = user_message_words(text, attachments);
-        let incoming = crate::bot::intake::desktop_incoming(
+        let mut incoming = crate::bot::intake::desktop_incoming(
             &bot, host.store(), workspace, chat_id, message_id, words, attachments,
         );
+        incoming.origin = nia_bot::intake::Origin::Desktop { device_id: sender.to_owned() };
         let request = host.store().accept_request(&incoming).map_err(|error| {
             EngineError::Other(format!("bot intake: record request: {error}"))
         })?;
         if request.incoming.text_fingerprint != incoming.text_fingerprint
             || request.incoming.attachments != incoming.attachments
+            || request.incoming.origin != incoming.origin
         {
             return Err(EngineError::Other("Bot message id was already used for different content".into()));
         }
-        Ok(Some(request.id))
+        Ok((!request.handed_off).then_some(request.id))
     }
 
     fn flush_intake_doc(&self, handle: &ChatDocHandle) -> Result<(), EngineError> {
@@ -4926,6 +5160,59 @@ impl DocHost {
             self.flush_intake_doc(handle)?;
             host.store().finish_request_handoff(&id, None)
                 .map_err(|error| EngineError::Other(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn record_queued_desktop_bot_request(
+        &self,
+        handle: &ChatDocHandle,
+        item: &QueuedMessage,
+    ) -> Result<(), EngineError> {
+        if !crate::bot::frontdesk::is_internal_id(&item.id) {
+            let intake = self.record_desktop_bot_request(
+                &handle.chat_id, &item.id, &item.text, &item.attachments, &item.issued_by,
+            )?;
+            self.complete_desktop_intake(handle, intake)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn recover_desktop_handoff(
+        &self,
+        store: &nia_bot::BotStore,
+        request: &nia_bot::intake::Request,
+    ) -> Result<(), EngineError> {
+        let incoming = &request.incoming;
+        let chat_id = &incoming.chat_id;
+        let nia_bot::intake::Origin::Desktop { device_id } = &incoming.origin else {
+            return Ok(());
+        };
+        if !self.device_is_registered(device_id)?
+            || !self.is_host(chat_id)
+            || !store.bot_for_chat(chat_id)
+                .map_err(|error| EngineError::Other(error.to_string()))?
+                .is_some_and(|bot| bot.id == incoming.bot_id)
+        {
+            return Ok(());
+        }
+        let handle = self.open(chat_id)?;
+        let drain = handle.drain_lock.lock().await;
+        let message_id = &incoming.message_id;
+        let queued = handle.doc.read_queue()?.iter().any(|row| row.id == *message_id);
+        let entered = handle.doc.read_entries_shared()?.iter()
+            .any(|entry| entry.id == *message_id && entry.role == MessageRole::User);
+        let commanded = handle.doc.read_commands()?.iter().any(|entry| match &entry.payload {
+            SessionCommandPayload::Run { message_id: id, .. } => id == message_id,
+            SessionCommandPayload::Steer { message_id: Some(id), .. } => id == message_id,
+            _ => false,
+        });
+        if queued || entered || commanded {
+            self.complete_desktop_intake(&handle, Some(request.id.clone()))?;
+        }
+        drop(drain);
+        if queued {
+            self.drain_queue(&handle).await;
         }
         Ok(())
     }
@@ -5398,6 +5685,11 @@ impl DocHost {
         else {
             return Ok(false);
         };
+        if !crate::bot::frontdesk::is_internal_id(&candidate.id)
+            && !candidate.id.starts_with(crate::bot::frontdesk::WORKER_CONTROL)
+        {
+            self.require_direct_bot_message(chat_id)?;
+        }
         if candidate.delivery_gate.is_some() {
             return Err(EngineError::Other(
                 "queued message is blocked for editing or review".into(),
@@ -5479,6 +5771,7 @@ impl DocHost {
             handle.publish_queue();
             return Ok(true);
         }
+        self.record_queued_desktop_bot_request(&handle, &candidate)?;
         let Some(item) = handle.doc.take_queued(id)? else {
             return Ok(false);
         };
@@ -5526,6 +5819,47 @@ impl DocHost {
             let Ok(Some(head)) = handle.doc.read_queue().map(|q| q.into_iter().next()) else {
                 return;
             };
+            if !crate::bot::frontdesk::is_internal_id(&head.id)
+                && !head.id.starts_with(crate::bot::frontdesk::WORKER_CONTROL)
+                && let Err(error) = self.require_direct_bot_message(&handle.chat_id)
+            {
+                tracing::debug!(chat = %handle.chat_id, %error, "queued worker message needs an explicit resume");
+                return;
+            }
+            match self.bot_worker_row_is_current(&handle.chat_id, &head.id) {
+                Ok(true) => {}
+                Ok(false) => {
+                    if handle.doc.take_queued(&head.id).is_err() {
+                        return;
+                    }
+                    handle.publish_queue();
+                    self.save_snapshot(handle);
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(chat = %handle.chat_id, %error, "cannot check Bot request before drain");
+                    return;
+                }
+            }
+            if let Some(host) = self.inner.bot_host.get() {
+                let store = host.store();
+                let intake = match store.request_for_message(&handle.chat_id, &head.id) {
+                    Ok(intake) => intake,
+                    Err(error) => {
+                        tracing::warn!(chat = %handle.chat_id, %error, "cannot check Bot request receipt before drain");
+                        return;
+                    }
+                };
+                if let Some(request) = intake {
+                    if request.error.is_none() && !request.handed_off {
+                        if !matches!(request.incoming.origin, nia_bot::intake::Origin::Desktop { .. })
+                            || self.complete_desktop_intake(handle, Some(request.id.clone())).is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
             match &head.delivery_gate {
                 Some(QueueDeliveryGate::Editing {
                     lease_id,
@@ -5585,6 +5919,10 @@ impl DocHost {
                 self.arm_attachment_wait(handle);
                 return;
             }
+            if let Err(error) = self.record_queued_desktop_bot_request(handle, &head) {
+                tracing::warn!(chat = %handle.chat_id, %error, "cannot persist desktop Bot request before delivery");
+                return;
+            }
             let send = QueueSend::NextTurn;
             // Take it only once we know it is going out — a row that stays in
             // the queue on a failed send is recoverable; a vanished one is not.
@@ -5601,6 +5939,29 @@ impl DocHost {
                 return;
             }
         }
+    }
+
+    fn bot_worker_row_is_current(&self, chat_id: &str, message_id: &str) -> Result<bool, EngineError> {
+        if let Some(attempt_key) = message_id.strip_prefix(crate::bot::frontdesk::WORKER_PACKET) {
+            let host = self.inner.bot_host.get()
+                .ok_or_else(|| EngineError::Other("Bot ledger unavailable".into()))?;
+            return Ok(host.store().dispatch_packet_is_current(attempt_key, chat_id)?);
+        }
+        let Some(host) = self.inner.bot_host.get() else { return Ok(true); };
+        let store = host.store();
+        if message_id.starts_with(crate::bot::frontdesk::WORKER_CONTROL) {
+            return Ok(store.ticket_for_worker_chat(chat_id)?.is_some_and(|ticket| {
+                !ticket.status.is_closed() && !ticket.paused && !ticket.archived
+                    && message_id.starts_with(&crate::bot::frontdesk::worker_control_prefix(&ticket))
+                    && matches!(store.unresolved_outcome_action(&ticket.id), Ok(None))
+            }));
+        }
+        let Some(request) = store.request_for_message(chat_id, message_id)? else { return Ok(true); };
+        let Some(target) = request.incoming.worker else { return Ok(true); };
+        let nia_bot::intake::Origin::Feishu(event) = request.incoming.origin else { return Ok(false); };
+        Ok(store.admits_inbound_event(&event)?
+            && store.unresolved_outcome_action(&target.ticket_id)?.is_none()
+            && store.ticket(&target.ticket_id)?.is_some_and(|ticket| target.allows(&ticket, chat_id)))
     }
 
     /// Start `chat_id`'s next turn with a wake Nia wrote
@@ -5635,7 +5996,7 @@ impl DocHost {
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
         if sessions.turn_in_flight(chat_id)
-            || (message_id.starts_with("bot-delivery-action-")
+            || (message_id.starts_with(crate::bot::frontdesk::OUTCOME_WAKE)
                 && (!handle.doc.read_queue()?.is_empty()
                     || handle.doc.read_entries_shared()?.iter().any(|entry| entry.id == message_id)))
             || !current()
@@ -5647,13 +6008,12 @@ impl DocHost {
         Ok(true)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn outcome_wake_recorded(
-        &self, chat_id: &str, attempt_key: &str,
+        &self, chat_id: &str, message_id: &str,
     ) -> Result<bool, EngineError> {
-        let handle = self.open(chat_id)?;
-        let message_id = format!("bot-delivery-action-{attempt_key}");
-        Ok(handle.doc.read_entries_shared()?.iter().any(|entry| entry.id == message_id))
+        let handle = self.open_local(chat_id)?;
+        Ok(handle.doc.read_entries_shared()?.iter()
+            .any(|entry| entry.id == message_id && entry.role == MessageRole::User))
     }
 
     #[allow(dead_code)]
@@ -5664,6 +6024,57 @@ impl DocHost {
         text: &str,
     ) -> Result<(), EngineError> {
         self.append_bot_delivery_notice_if(chat_id, message_id, text, || true).await.map(|_| ())
+    }
+
+    /// Append a Bot-session status notice to the chat's transcript as its own
+    /// assistant entry, without running a model turn. Idempotent by
+    /// `message_id`; the Bot's main chat draws these prefixes as compact
+    /// markers, never as the person's message.
+    pub(crate) async fn append_bot_notice(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        text: &str,
+    ) -> Result<bool, EngineError> {
+        self.append_bot_delivery_notice_if(chat_id, message_id, text, || true).await
+    }
+
+    /// Append an open (`resolved: false`) input part carrying a Bot question
+    /// to the chat doc. Used by the RPC/MCP path where no in-process run
+    /// holds a resolver: the desktop's existing question overlay renders the
+    /// same Input part, and the person's answer arrives as `RespondInput` and
+    /// takes the orphan fallback below (stamps the part resolved and delivers
+    /// the answer as the next user turn). Idempotent by `request_id`.
+    pub(crate) async fn append_bot_question(
+        &self,
+        chat_id: &str,
+        request_id: &str,
+        question: nia_proto::UserInputQuestion,
+    ) -> Result<(), EngineError> {
+        let handle = self.open(chat_id)?;
+        let _drain = handle.drain_lock.lock().await;
+        let entry_id = format!("bot-question-{request_id}");
+        if handle.doc.read_entries_shared()?.iter().any(|entry| entry.id == entry_id) {
+            return Ok(());
+        }
+        handle.doc.push_message(&SessionMessageEntry {
+            id: entry_id,
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::Input {
+                id: request_id.to_owned(),
+                request_id: request_id.to_owned(),
+                questions: vec![question],
+                resolved: false,
+                answers: None,
+            }],
+            created_at: now_ms(),
+            device_id: handle.device_id.clone(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })?;
+        self.persist_fork(&handle)?;
+        Ok(())
     }
 
     /// Recheck the notice after taking the chat drain lock. A stale notice is
@@ -5827,10 +6238,54 @@ impl DocHost {
         item: &QueuedMessage,
         send: QueueSend,
     ) -> Result<(), EngineError> {
+        let trace = self.activity_turn_trace(&handle.chat_id, &item.id);
+        let started = std::time::Instant::now();
+        let result = crate::activity::in_trace(
+            trace.clone(),
+            self.dispatch_queued_inner(handle, item, send),
+        )
+        .await;
+        let (bot, ticket) = self.activity_bot_for(&handle.chat_id);
+        let category = if bot.is_some() { "bot" } else { "chat" };
+        let mut event = match &result {
+            Ok(()) => crate::activity::info(category, "queue.processed", "会话队列已处理该消息"),
+            Err(error) => crate::activity::error(category, "queue.failed", "会话队列处理失败")
+                .error(error.to_string()),
+        }
+        .trace(trace)
+        .chat(&handle.chat_id)
+        .ok(result.is_ok())
+        .duration(started.elapsed())
+        .data(serde_json::json!({"messageId": item.id, "attachments": item.attachments.len()}));
+        if let Some(bot) = bot {
+            event = event.bot(bot);
+        }
+        if let Some(ticket) = ticket {
+            event = event.ticket(ticket);
+        }
+        event.emit();
+        result
+    }
+
+    async fn dispatch_queued_inner(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+        item: &QueuedMessage,
+        send: QueueSend,
+    ) -> Result<(), EngineError> {
         let Some(sessions) = self.sessions() else {
             return Err(EngineError::Other("sessions engine not wired".into()));
         };
         let chat_id = &handle.chat_id;
+        if !crate::bot::frontdesk::is_internal_id(&item.id)
+            && !item.id.starts_with(crate::bot::frontdesk::WORKER_CONTROL)
+        {
+            self.require_direct_bot_message(chat_id)?;
+        }
+        if !self.bot_worker_row_is_current(chat_id, &item.id)? {
+            self.save_snapshot(handle);
+            return Ok(());
+        }
         // Keep the queue row's identity when it becomes a real user message.
         // The submitting viewport learns this id from QueueMessage and can
         // therefore wait without disturbing the active turn's runway, then
@@ -5913,6 +6368,10 @@ impl DocHost {
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = attachments;
         let harness = self.harness_for_request(chat_id, &request);
+        if send != QueueSend::NextTurn && !self.bot_worker_row_is_current(chat_id, &item.id)? {
+            self.save_snapshot(handle);
+            return Ok(());
+        }
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
             .await?;
         if let Some(cfg) = &item.config
@@ -6194,6 +6653,9 @@ impl DocHost {
         let message_landed = |mid: &str| messages.iter().any(|m| m.id == mid);
         let mut latest_dead: HashMap<String, &SessionCommandEntry> = HashMap::new();
         for c in &commands {
+            if c.id.starts_with(crate::bot::frontdesk::WORKER_CONTROL) {
+                continue;
+            }
             let Some(mid) = (match &c.payload {
                 SessionCommandPayload::Run { message_id, .. } => Some(message_id.as_str()),
                 SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
@@ -6307,6 +6769,45 @@ impl DocHost {
         chat_id: &str,
         entry: SessionCommandEntry,
     ) -> Result<&'static str, EngineError> {
+        if matches!(nia_rpc::caller(), nia_rpc::Caller::Agent { .. }) {
+            return Err(EngineError::Other("agents cannot relay commands".into()));
+        }
+        if entry.status != SessionCommandStatus::Pending {
+            return Err(EngineError::Other("a relayed command must still be pending".into()));
+        }
+        let relayed_message = match &entry.payload {
+            SessionCommandPayload::Run { message_id, .. } => Some(message_id.as_str()),
+            SessionCommandPayload::Steer { message_id: Some(message_id), .. } => {
+                Some(message_id.as_str())
+            }
+            _ => None,
+        };
+        if crate::bot::frontdesk::is_internal_id(&entry.id)
+            || relayed_message.is_some_and(crate::bot::frontdesk::is_forged_internal_id)
+        {
+            return Err(EngineError::Other(
+                "这个命令 ID 由引擎保留，不能通过中继送入。".into(),
+            ));
+        }
+        let bot_chat = self.is_bot_chat_row(chat_id);
+        match nia_rpc::caller() {
+            nia_rpc::Caller::Peer { device: Some(device) } => {
+                if !self.device_is_registered(&device)? {
+                    return Err(EngineError::Other(
+                        "无法确认对端设备，请重新连接后重试。".into(),
+                    ));
+                }
+                if entry.issued_by != device {
+                    return Err(EngineError::Other("命令的发送设备和连接对不上。".into()));
+                }
+            }
+            nia_rpc::Caller::Peer { device: None } if bot_chat => {
+                return Err(EngineError::Other(
+                    "无法确认对端设备，请重新连接后重试。".into(),
+                ));
+            }
+            _ => {}
+        }
         let handle = self.open(chat_id)?;
         // The sender sequences attachment transfers BEFORE the relay; refuse
         // (retryably) rather than run without the images.
@@ -6648,6 +7149,22 @@ impl DocHost {
                 }
                 return;
             };
+            if entry.id.starts_with(crate::bot::frontdesk::WORKER_CONTROL) {
+                let current = self.inner.bot_host.get().is_some_and(|host| {
+                    let store = host.store();
+                    store.ticket_for_worker_chat(&handle.chat_id).ok().flatten().is_some_and(|ticket| {
+                        !ticket.status.is_closed() && !ticket.paused && !ticket.archived
+                        && entry.id.starts_with(&crate::bot::frontdesk::worker_control_prefix(&ticket))
+                        && matches!(store.unresolved_outcome_action(&ticket.id), Ok(None))
+                    })
+                });
+                if !current {
+                    self.resolve_command(handle, &entry.id, SessionCommandStatus::Rejected,
+                        Some("工单状态或目标已变，未向原 worker 发送指令"));
+                    skipped.insert(entry.id);
+                    continue;
+                }
+            }
             let messages = handle.doc.read_entries_shared().unwrap_or_default();
             let current_turn_id = messages.last().map(|m| m.id.clone());
             let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
@@ -6733,11 +7250,39 @@ impl DocHost {
                         tracing::debug!(target: "first_word", chat = %handle.chat_id, "drain picked the run");
                         self.await_earlier_controls(handle, &entry.id).await;
                     }
-                    let (status, resolution) = match self.execute(&sessions, handle, &entry).await {
+                    let chat_id = &handle.chat_id;
+                    let trace = match &entry.payload {
+                        SessionCommandPayload::Run { message_id, .. } => self.activity_turn_trace(chat_id, message_id),
+                        SessionCommandPayload::Steer { message_id, .. } => {
+                            self.activity_turn_trace(chat_id, message_id.as_ref().unwrap_or(&entry.id))
+                        }
+                        _ => sessions.active_activity_trace(chat_id)
+                            .unwrap_or_else(|| self.activity_turn_trace(chat_id, &entry.id)),
+                    };
+                    let started = std::time::Instant::now();
+                    let (status, resolution) = match crate::activity::in_trace(
+                        trace.clone(),
+                        self.execute(&sessions, handle, &entry),
+                    ).await {
                         Ok(outcome) => outcome,
                         Err(err) => (SessionCommandStatus::Rejected, Some(err.to_string())),
                     };
                     self.resolve_command(handle, &entry.id, status, resolution.as_deref());
+                    let rejected = status == SessionCommandStatus::Rejected;
+                    let mut event = self.activity_chat_event(
+                        chat_id,
+                        if rejected { "warn" } else { "info" },
+                        "command.resolved",
+                        "会话命令已处理",
+                    )
+                    .trace(trace)
+                    .duration(started.elapsed())
+                    .ok(!rejected)
+                    .data(serde_json::json!({"commandId": entry.id, "status": status}));
+                    if rejected && let Some(reason) = resolution {
+                        event = event.error(reason);
+                    }
+                    event.emit();
                 }
             }
             lock(&self.inner.executing).remove(&entry.id);
@@ -6929,6 +7474,68 @@ impl DocHost {
         (at < stop_at).then_some(message_id)
     }
 
+    /// The Bot (and ticket) that own `chat_id`, for activity-log filtering.
+    fn activity_bot_for(&self, chat_id: &str) -> (Option<String>, Option<String>) {
+        let Some(host) = self.inner.bot_host.get() else {
+            return (None, None);
+        };
+        let store = host.store();
+        if let Ok(Some(bot)) = store.bot_for_chat(chat_id) {
+            return (Some(bot.id), None);
+        }
+        if let Ok(Some(ticket)) = store.ticket_for_worker_chat(chat_id) {
+            return (Some(ticket.bot_id), Some(ticket.id));
+        }
+        if let Ok(Some(task)) = store.task_for_chat(chat_id) {
+            return (Some(task.bot_id), None);
+        }
+        (None, None)
+    }
+
+    fn activity_chat_event(
+        &self,
+        chat_id: &str,
+        level: &str,
+        action: &str,
+        summary: &str,
+    ) -> crate::activity::Event {
+        let (bot, ticket) = self.activity_bot_for(chat_id);
+        let category = if bot.is_some() { "bot" } else { "chat" };
+        let mut event = crate::activity::event(level, category, action, summary).chat(chat_id);
+        if let Some(bot) = bot {
+            event = event.bot(bot);
+        }
+        if let Some(ticket) = ticket {
+            event = event.ticket(ticket);
+        }
+        event
+    }
+
+    fn record_queue_admission(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        summary: &str,
+        mut data: serde_json::Value,
+    ) {
+        if !crate::activity::is_initialized() {
+            return;
+        }
+        let trace = self.activity_turn_trace(chat_id, message_id);
+        if let Some(parent) = crate::activity::current_trace().filter(|parent| *parent != trace) {
+            if matches!(nia_rpc::caller(), nia_rpc::Caller::Local) && parent.starts_with("rpc-") {
+                crate::activity::set_current_trace(trace.clone());
+            } else {
+                data["parentTrace"] = serde_json::Value::String(parent);
+            }
+        }
+        self.activity_chat_event(chat_id, "info", "queue.accepted", summary)
+            .trace(trace)
+            .ok(true)
+            .data(data)
+            .emit();
+    }
+
     async fn execute(
         &self,
         sessions: &SessionsEngine,
@@ -6936,6 +7543,25 @@ impl DocHost {
         entry: &SessionCommandEntry,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
+        let is_bot_message = matches!(
+            entry.payload,
+            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+        );
+        let is_internal_message = match &entry.payload {
+            SessionCommandPayload::Run { message_id, .. } => {
+                crate::bot::frontdesk::is_internal_id(message_id)
+            }
+            SessionCommandPayload::Steer { message_id: Some(message_id), .. } => {
+                crate::bot::frontdesk::is_internal_id(message_id)
+            }
+            _ => false,
+        };
+        if is_bot_message
+            && !is_internal_message
+            && !entry.id.starts_with(crate::bot::frontdesk::WORKER_CONTROL)
+        {
+            self.require_direct_bot_message(chat_id)?;
+        }
         if let Some(message_id) = self.cancelled_by_stop(handle, entry) {
             // Still the user's message: it waits at the head of the paused
             // queue, to send, edit or remove — never stranded unrun in the
@@ -6970,11 +7596,51 @@ impl DocHost {
                 Some("cancelled by the Stop sent after it".into()),
             ));
         }
+        if entry.id.starts_with("desk-bot-command-") {
+            let intake = match &entry.payload {
+                SessionCommandPayload::Run { request, message_id } => self.record_desktop_bot_request(
+                    chat_id, message_id, &request.prompt, &request.attachments, &entry.issued_by,
+                )?,
+                SessionCommandPayload::Steer { prompt, message_id: Some(message_id) } => self.record_desktop_bot_request(
+                    chat_id, message_id, prompt, &crate::uploads::attachment_lines_in(prompt), &entry.issued_by,
+                )?,
+                _ => None,
+            };
+            self.complete_desktop_intake(handle, intake)?;
+        }
         match &entry.payload {
             SessionCommandPayload::Run {
                 request,
                 message_id,
             } => {
+                // Activity log: the user's message as sent, and the same
+                // trace carried into dispatch so the agent's events join it.
+                let trace = self.activity_turn_trace(chat_id, message_id);
+                let (bot_id, ticket_id) = self.activity_bot_for(chat_id);
+                let category = if bot_id.is_some() { "bot" } else { "chat" };
+                let mut received = crate::activity::info(
+                    category,
+                    "turn.user_message",
+                    format!("用户发送消息：{}", activity_snippet(&request.prompt)),
+                )
+                .trace(trace.clone())
+                .chat(chat_id)
+                .actor("user")
+                .data(serde_json::json!({
+                    "prompt": crate::activity::truncate_chars(&request.prompt, 4000),
+                    "messageId": message_id,
+                    "harness": serde_json::to_value(request.harness).unwrap_or_default(),
+                    "model": request.model,
+                    "attachments": request.attachments.len(),
+                    "source": "ui",
+                }));
+                if let Some(bot) = bot_id.clone() {
+                    received = received.bot(bot);
+                }
+                if let Some(ticket) = ticket_id.clone() {
+                    received = received.ticket(ticket);
+                }
+                received.emit();
                 let mut request = request.clone();
                 // Defense-in-depth at command-plane ingress: host-owned fields
                 // are already `#[serde(skip)]`, and we clear them explicitly
@@ -7120,14 +7786,47 @@ impl DocHost {
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
                 }
-                self.dispatch_with_source_context(
-                    sessions,
-                    chat_id,
-                    harness,
-                    request,
-                    Some(message_id.clone()),
+                let dispatched = crate::activity::in_trace(
+                    trace.clone(),
+                    self.dispatch_with_source_context(
+                        sessions,
+                        chat_id,
+                        harness,
+                        request,
+                        Some(message_id.clone()),
+                    ),
                 )
-                .await?;
+                .await;
+                if let Err(err) = &dispatched {
+                    let mut failed = crate::activity::error(
+                        category,
+                        "turn.dispatch_failed",
+                        format!("消息派发失败：{}", activity_snippet(&err.to_string())),
+                    )
+                    .trace(trace.clone())
+                    .chat(chat_id)
+                    .ok(false)
+                    .error(err.to_string());
+                    if let Some(bot) = bot_id.clone() {
+                        failed = failed.bot(bot);
+                    }
+                    if let Some(ticket) = ticket_id.clone() {
+                        failed = failed.ticket(ticket);
+                    }
+                    failed.emit();
+                }
+                dispatched?;
+                let mut done = crate::activity::info(category, "turn.dispatched", "用户消息已派发给智能体".to_string())
+                    .trace(trace.clone())
+                    .chat(chat_id)
+                    .ok(true);
+                if let Some(bot) = bot_id.clone() {
+                    done = done.bot(bot);
+                }
+                if let Some(ticket) = ticket_id.clone() {
+                    done = done.ticket(ticket);
+                }
+                done.emit();
                 // A fresh user-authored turn is the deliberate action that
                 // thaws a queue frozen by Cancel. Clear only after dispatch
                 // succeeds so a failed send cannot silently unfreeze it.
@@ -7135,16 +7834,57 @@ impl DocHost {
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
-                self.deliver_prompt(
-                    sessions,
-                    handle,
-                    prompt,
-                    message_id.clone(),
-                    entry.issued_at,
+                let trace = self.activity_turn_trace(chat_id, message_id.as_ref().unwrap_or(&entry.id));
+                let (bot_id, ticket_id) = self.activity_bot_for(chat_id);
+                let category = if bot_id.is_some() { "bot" } else { "chat" };
+                let mut steered = crate::activity::info(
+                    category,
+                    "turn.user_steer",
+                    format!("用户插入消息：{}", activity_snippet(prompt)),
+                )
+                .trace(trace.clone())
+                .chat(chat_id)
+                .actor("user")
+                .data(serde_json::json!({
+                    "prompt": crate::activity::truncate_chars(prompt, 4000),
+                    "messageId": message_id,
+                }));
+                if let Some(bot) = bot_id {
+                    steered = steered.bot(bot);
+                }
+                if let Some(ticket) = ticket_id {
+                    steered = steered.ticket(ticket);
+                }
+                steered.emit();
+                crate::activity::in_trace(
+                    trace,
+                    self.deliver_prompt(
+                        sessions,
+                        handle,
+                        prompt,
+                        Some(message_id.clone().unwrap_or_else(|| entry.id.clone())),
+                        entry.issued_at,
+                    ),
                 )
                 .await
             }
             SessionCommandPayload::Interrupt {} => {
+                let trace = sessions.active_activity_trace(chat_id)
+                    .or_else(crate::activity::current_trace)
+                    .unwrap_or_else(|| crate::activity::new_trace("chat"));
+                let (bot_id, ticket_id) = self.activity_bot_for(chat_id);
+                let category = if bot_id.is_some() { "bot" } else { "chat" };
+                let mut stopped = crate::activity::info(category, "turn.interrupt", "用户停止当前回合")
+                    .trace(trace)
+                    .chat(chat_id)
+                    .actor("user");
+                if let Some(bot) = bot_id {
+                    stopped = stopped.bot(bot);
+                }
+                if let Some(ticket) = ticket_id {
+                    stopped = stopped.ticket(ticket);
+                }
+                stopped.emit();
                 self.await_earlier_prompts(sessions, handle, &entry.id)
                     .await;
                 *lock(&handle.stopped_by) = Some(entry.id.clone());
@@ -7175,6 +7915,26 @@ impl DocHost {
                 request_id,
                 answers,
             } => {
+                let trace = sessions.active_activity_trace(chat_id)
+                    .or_else(crate::activity::current_trace)
+                    .unwrap_or_else(|| crate::activity::new_trace("chat"));
+                let (bot_id, ticket_id) = self.activity_bot_for(chat_id);
+                let category = if bot_id.is_some() { "bot" } else { "chat" };
+                let mut answered = crate::activity::info(category, "turn.respond_input", "用户回答了智能体的提问")
+                    .trace(trace)
+                    .chat(chat_id)
+                    .actor("user")
+                    .data(serde_json::json!({
+                        "requestId": request_id,
+                        "answers": serde_json::to_value(answers).unwrap_or_default(),
+                    }));
+                if let Some(bot) = bot_id {
+                    answered = answered.bot(bot);
+                }
+                if let Some(ticket) = ticket_id {
+                    answered = answered.ticket(ticket);
+                }
+                answered.emit();
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
                     return Ok((SessionCommandStatus::Applied, None));
                 }
@@ -9003,3 +9763,10 @@ mod remote_delivery;
 
 #[path = "doc_host_attachments.rs"]
 mod attachments;
+
+
+/// One whitespace-collapsed, length-bounded preview for log summaries.
+fn activity_snippet(text: &str) -> String {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::activity::truncate_chars(&one, 120)
+}

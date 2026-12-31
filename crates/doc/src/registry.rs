@@ -2770,6 +2770,7 @@ impl RegistryDoc {
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
             ("childKind", opt_str(chat.child_kind.map(nia_proto::ChildKind::as_str))),
             ("botId", opt_str(chat.bot_id.as_deref())),
+            ("botHeartbeat", json!(chat.bot_heartbeat)),
         ]);
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
@@ -2954,6 +2955,20 @@ impl RegistryDoc {
             fields([("archived", json!(archived))]),
         );
         Ok(true)
+    }
+
+    pub fn mark_bot_heartbeat_chat(&mut self, chat_id: &str, bot_id: &str) -> Result<(), DocError> {
+        if self.chat(chat_id)?.is_some_and(|chat| {
+            !chat.bot_heartbeat || chat.bot_id.as_deref() != Some(bot_id)
+        }) {
+            self.write(
+                KIND_CHATS,
+                chat_id,
+                OpKind::Update,
+                fields([("botId", opt_str(Some(bot_id))), ("botHeartbeat", json!(true))]),
+            );
+        }
+        Ok(())
     }
 
     /// The chat's activity times, and nothing else on its row.

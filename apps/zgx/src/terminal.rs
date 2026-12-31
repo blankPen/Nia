@@ -59,6 +59,8 @@ use crate::engine::{self, rpc};
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     engine::install(cx);
+    #[cfg(target_os = "macos")]
+    watch_terminal_drag(host);
     crate::plugins::app_async_action(&host, "terminal.start", |arg| { let allowed = crate::plugins::preview::refuse("terminal.start"); async move { allowed?; start(arg).await } });
     crate::plugins::app_async_action(&host, "terminal.claimed", |arg| async move { claimed(arg).await });
     crate::plugins::app_async_action(&host, "terminal.command", |arg| { let allowed = crate::plugins::preview::refuse("terminal.command"); async move { allowed?;
@@ -97,6 +99,96 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let reply = engine::get().call("ListTerminals", Json::Object(params)).await.map_err(said)?;
         Ok(crate::plugins::json_value(&reply))
     });
+}
+
+/// Tells the page when a primary press or drag over a terminal's view ends
+/// (`terminal.drag_select` in the shared store: `{ seq, moved }`). macOS
+/// draws a terminal as a native Ghostty view that takes the mouse events
+/// itself, so the zgx nodes round it never hear the press or the release;
+/// the pane's own handlers (ui/screens/panel/terminal.luau) read a selection
+/// on release, which only runs where zgx draws the terminal. A local event
+/// monitor sees the events on their way in and takes nothing from them;
+/// writing once the posted closure runs lets the view finish the drag first.
+#[cfg(target_os = "macos")]
+#[allow(non_upper_case_globals)]
+fn watch_terminal_drag(host: &ScriptHost) {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use objc2::rc::Retained;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
+    use objc2_foundation::NSPoint;
+
+    thread_local! {
+        static WATCHING: Cell<bool> = const { Cell::new(false) };
+        /// The store the monitor writes to (the window's host; kept here
+        /// rather than in the block so a second window's host takes over).
+        static TARGET: RefCell<Option<zgx_script::Shared>> = const { RefCell::new(None) };
+        static SEQ: Cell<u64> = const { Cell::new(0) };
+    }
+    TARGET.with_borrow_mut(|target| *target = Some(host.shared("terminal.drag_select", Value::Nil)));
+    if WATCHING.with(|watching| watching.replace(true)) {
+        return;
+    }
+    /// Where a primary press landed on a terminal's view, and in which window.
+    fn terminal_hit(event: &NSEvent) -> Option<(usize, NSPoint)> {
+        let window = event.window(MainThreadMarker::new()?)?;
+        let point = event.locationInWindow();
+        let hit = window.contentView()?.hitTest(point)?;
+        if hit.class().name().to_bytes() != b"ZgxTerminalView" {
+            return None;
+        }
+        Some((Retained::as_ptr(&window) as usize, point))
+    }
+    let down: Rc<RefCell<Option<(usize, NSPoint)>>> = Rc::new(RefCell::new(None));
+    let block = block2::RcBlock::new(
+        move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+            // SAFETY: AppKit passes a valid event for the handler's duration.
+            let event = unsafe { event.as_ref() };
+            let kind = event.r#type();
+            if kind == NSEventType::LeftMouseDown {
+                *down.borrow_mut() = terminal_hit(event);
+            } else if kind == NSEventType::LeftMouseUp {
+                if let Some((window, start)) = down.borrow_mut().take() {
+                    let end = MainThreadMarker::new()
+                        .and_then(|mtm| event.window(mtm))
+                        .filter(|w| Retained::as_ptr(w) as usize == window)
+                        .map(|_| event.locationInWindow());
+                    let moved = end.is_none_or(|p| {
+                        (p.x - start.x).abs() > 4. || (p.y - start.y).abs() > 4.
+                    });
+                    let seq = SEQ.with(|s| {
+                        let next = s.get() + 1;
+                        s.set(next);
+                        next
+                    });
+                    let value = Value::record([
+                        ("seq", Value::Num(seq as f64)),
+                        ("moved", Value::Bool(moved)),
+                    ]);
+                    zgx::native_view::post(move || {
+                        let target = TARGET.with_borrow(Clone::clone);
+                        if let Some(target) = target {
+                            target.set(value);
+                        }
+                    });
+                }
+            }
+            event as *const NSEvent as *mut NSEvent
+        },
+    );
+    // SAFETY: AppKit passes a valid event for the handler's duration, and the
+    // handler returns the same event (what AppKit gave it); `install` runs on
+    // the main thread, where AppKit calls the handler.
+    let monitor = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+            NSEventMask::LeftMouseDown | NSEventMask::LeftMouseUp,
+            &block,
+        )
+    };
+    // The monitor lives as long as the app (as zgx-desktop's pointer watch).
+    std::mem::forget(monitor);
 }
 
 fn text(value: Option<&Value>) -> String {

@@ -32,7 +32,7 @@ const GITHUB_REPOSITORY_QUERY: &str =
     "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }";
 const GITHUB_OUTPUT_LIMIT: usize = 1024 * 1024;
 const GITHUB_RESULT_LIMIT: &str = "20";
-const GITHUB_DELIVERY_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { id nameWithOwner pullRequest(number: $number) { id url state isDraft headRefName baseRefName headRefOid baseRefOid headRepository { id } mergeable changedFiles reviewDecision statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
+const GITHUB_DELIVERY_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { id nameWithOwner pullRequest(number: $number) { id url state isDraft headRefName baseRefName headRefOid baseRefOid headRepository { id } mergeable changedFiles reviewDecision statusCheckRollup { commit { oid } state contexts(first: 12) { nodes { ... on CheckRun { name conclusion } ... on StatusContext { context state } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
 const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner";
 const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions repository { nameWithOwner } } } } }";
 
@@ -181,6 +181,25 @@ pub trait CheckoutChangeRequestLookup: Send + Sync {
         _base_branch: &str,
         _worktree: bool,
     ) -> Result<DeliveryReading, ChangeRequestError> {
+        Err(ChangeRequestError::UnsupportedRepository)
+    }
+
+    /// PR title, description, files and diff for the pre-merge risk review.
+    async fn delivery_material(
+        &self,
+        _cwd: &Path,
+        _url: &str,
+    ) -> Result<DeliveryMaterial, ChangeRequestError> {
+        Err(ChangeRequestError::UnsupportedRepository)
+    }
+
+    /// Merge the bound PR with `gh pr merge --merge`, pinned to `head`.
+    async fn merge_bound_delivery(
+        &self,
+        _cwd: &Path,
+        _url: &str,
+        _head: &str,
+    ) -> Result<(), ChangeRequestError> {
         Err(ChangeRequestError::UnsupportedRepository)
     }
 }
@@ -348,6 +367,25 @@ impl ChangeRequestResolver {
             .map(|reading| reading.observation)
     }
 
+    /// Refuse to read or write a PR from a checkout that is not the same
+    /// local repository and GitHub project as the PR URL names.
+    async fn ensure_checkout_owns_pr(&self, cwd: &Path, url: &str) -> Result<(), ChangeRequestError> {
+        let url = validated_pull_request_url(url)?;
+        let parts: Vec<_> = url.split('/').collect();
+        let [_, _, _, owner, repository, _, _] = parts.as_slice() else {
+            return Err(ChangeRequestError::Decode);
+        };
+        let source = self.inspect_checkout(cwd).await?;
+        if source.branch.host.as_deref() != Some("github.com")
+            || !same_file::is_same_file(cwd, &source.checkout_root).unwrap_or(false)
+            || !source.branch.repository.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(repository))
+            || !source.branch.owner.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(owner))
+        {
+            return Err(ChangeRequestError::RepositoryUnavailable);
+        }
+        Ok(())
+    }
+
     async fn observe_delivery_reading(
         &self,
         cwd: &Path,
@@ -391,6 +429,15 @@ pub enum DeliveryObservation {
     Blocked(&'static str),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CheckCounts {
+    pub total: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    pub timed_out: u64,
+    pub startup_failed: u64,
+}
+
 /// How a CI result relates to the exact commit it is supposed to attest.
 /// Only `Passing` with the current head is delivery evidence. A green rollup
 /// for an older commit is not (GitHub reuses the previous rollup while a new
@@ -414,9 +461,30 @@ pub struct DeliveryReading {
     pub repository_id: String,
     pub pull_request_id: String,
     pub observation: DeliveryObservation,
-    pub ci: CiClassification,
+    pub ci: Option<CiClassification>,
     pub head: Option<String>,
     pub base: Option<String>,
+    pub check_counts: CheckCounts,
+    pub check_signals: Vec<CheckSignal>,
+}
+
+/// What the pre-merge LLM risk review reads: the PR's own description, the
+/// changed files and the diff, pinned to the head commit that was verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryMaterial {
+    pub title: String,
+    pub body: String,
+    pub files: Vec<String>,
+    pub additions: u64,
+    pub deletions: u64,
+    pub head: String,
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckSignal {
+    pub name: String,
+    pub state: &'static str,
 }
 
 #[cfg(test)]
@@ -452,7 +520,7 @@ fn decode_delivery_reading(
         .ok_or(ChangeRequestError::Decode)?;
     let pr_id = pr["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 256)
         .ok_or(ChangeRequestError::Decode)?;
-    let reading = |observation: DeliveryObservation, ci: CiClassification,
+    let reading = |observation: DeliveryObservation, ci: Option<CiClassification>,
                    head: Option<&str>, base: Option<&str>| DeliveryReading {
         repository_id: repo_id.to_owned(),
         pull_request_id: pr_id.to_owned(),
@@ -460,6 +528,12 @@ fn decode_delivery_reading(
         ci,
         head: head.map(str::to_owned),
         base: base.map(str::to_owned),
+        check_counts: head
+            .map(|oid| known_check_counts(&pr["statusCheckRollup"], oid))
+            .unwrap_or_default(),
+        check_signals: head.filter(|_| ci == Some(CiClassification::Unknown))
+            .map(|oid| known_check_signals(&pr["statusCheckRollup"], oid))
+            .unwrap_or_default(),
     };
     let head_oid = pr["headRefOid"].as_str().filter(|oid| valid_head_oid(oid));
     let base_oid = pr["baseRefOid"].as_str().filter(|oid| valid_head_oid(oid));
@@ -469,22 +543,22 @@ fn decode_delivery_reading(
         || base_branch.is_empty()
     {
         return Ok(reading(Blocked("PR 的来源仓库、分支或目标分支与任务不符"),
-            CiClassification::Unknown, None, None));
+            None, None, None));
     }
     match pr["state"].as_str() {
         Some("OPEN") => {}
         Some("CLOSED") => return Ok(reading(Blocked("PR 已关闭，未达到验收条件"),
-            CiClassification::Unknown, head_oid, base_oid)),
+            None, head_oid, base_oid)),
         Some("MERGED") => return Ok(reading(Blocked("PR 已在外部合入，本试点未核验合入结果"),
-            CiClassification::Unknown, head_oid, base_oid)),
+            None, head_oid, base_oid)),
         _ => return Err(ChangeRequestError::Decode),
     }
     if pr["isDraft"].as_bool().ok_or(ChangeRequestError::Decode)? {
-        return Ok(reading(Waiting("等待 PR 退出草稿状态"), CiClassification::Unknown, head_oid, base_oid));
+        return Ok(reading(Waiting("等待 PR 退出草稿状态"), None, head_oid, base_oid));
     }
     if pr["reviewDecision"].as_str() == Some("CHANGES_REQUESTED") {
         return Ok(reading(Blocked("PR 审核要求修改，需要确认如何处理"),
-            CiClassification::Unknown, head_oid, base_oid));
+            None, head_oid, base_oid));
     }
     let oid = |key: &str| {
         pr[key].as_str().filter(|oid| valid_head_oid(oid)).map(str::to_owned)
@@ -494,13 +568,13 @@ fn decode_delivery_reading(
     let checks = &pr["statusCheckRollup"];
     let ci = classify_ci(checks, &head);
     match pr["mergeable"].as_str() {
-        Some("CONFLICTING") => return Ok(reading(Conflict { head, base }, CiClassification::Unknown, head_oid, base_oid)),
+        Some("CONFLICTING") => return Ok(reading(Conflict { head, base }, None, head_oid, base_oid)),
         Some("MERGEABLE") => {}
         _ => return Ok(reading(Waiting("等待 GitHub 确认当前提交是否有冲突"),
-            CiClassification::Unknown, head_oid, base_oid)),
+            None, head_oid, base_oid)),
     }
     if !pr["changedFiles"].as_u64().is_some_and(|count| count > 0) {
-        return Ok(reading(Blocked("PR 没有可确认的改动"), CiClassification::Unknown, head_oid, base_oid));
+        return Ok(reading(Blocked("PR 没有可确认的改动"), None, head_oid, base_oid));
     }
     let observation = match ci {
         CiClassification::Passing => Ready { head, base },
@@ -513,7 +587,51 @@ fn decode_delivery_reading(
             Blocked("当前 PR 提交的 CI 未通过，但原因无法确认"),
         CiClassification::Unknown => Waiting("当前提交没有实际通过的 CI 检查"),
     };
-    Ok(reading(observation, ci, head_oid, base_oid))
+    Ok(reading(observation, Some(ci), head_oid, base_oid))
+}
+
+fn known_check_signals(checks: &serde_json::Value, head: &str) -> Vec<CheckSignal> {
+    if checks["commit"]["oid"].as_str() != Some(head) {
+        return Vec::new();
+    }
+    checks["contexts"]["nodes"].as_array().into_iter().flatten().take(12).filter_map(|node| {
+        let state = match node["conclusion"].as_str().or_else(|| node["state"].as_str())? {
+            "FAILURE" | "ERROR" => "未通过",
+            "CANCELLED" => "已取消",
+            "TIMED_OUT" => "超时",
+            "STARTUP_FAILURE" => "启动失败",
+            "ACTION_REQUIRED" => "需要处理",
+            "STALE" => "已过期",
+            _ => return None,
+        };
+        let name = node["name"].as_str().or_else(|| node["context"].as_str())?
+            .chars().filter(|ch| !ch.is_control() && !matches!(ch, '<' | '>' | '`' | '[' | ']'))
+            .take(60).collect::<String>();
+        (!name.trim().is_empty()).then_some(CheckSignal { name, state })
+    }).take(4).collect()
+}
+
+fn known_check_counts(checks: &serde_json::Value, head: &str) -> CheckCounts {
+    if checks["commit"]["oid"].as_str() != Some(head) {
+        return CheckCounts::default();
+    }
+    let contexts = &checks["contexts"];
+    let total = contexts["totalCount"].as_u64().unwrap_or(0);
+    let count = |state: &str| {
+        contexts["checkRunCountsByState"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["state"].as_str() == Some(state)))
+            .and_then(|item| item["count"].as_u64())
+            .filter(|count| *count <= total)
+            .unwrap_or(0)
+    };
+    CheckCounts {
+        total,
+        failed: count("FAILURE"),
+        cancelled: count("CANCELLED"),
+        timed_out: count("TIMED_OUT"),
+        startup_failed: count("STARTUP_FAILURE"),
+    }
 }
 
 /// Classify a GitHub `statusCheckRollup` against the exact `head` it names.
@@ -585,6 +703,25 @@ impl CheckoutChangeRequestLookup for ChangeRequestResolver {
         worktree: bool,
     ) -> Result<DeliveryReading, ChangeRequestError> {
         self.observe_delivery_reading(cwd, url, branch, base_branch, worktree).await
+    }
+
+    async fn delivery_material(
+        &self,
+        cwd: &Path,
+        url: &str,
+    ) -> Result<DeliveryMaterial, ChangeRequestError> {
+        self.ensure_checkout_owns_pr(cwd, url).await?;
+        self.github.review_material(url).await
+    }
+
+    async fn merge_bound_delivery(
+        &self,
+        cwd: &Path,
+        url: &str,
+        head: &str,
+    ) -> Result<(), ChangeRequestError> {
+        self.ensure_checkout_owns_pr(cwd, url).await?;
+        self.github.merge_pull_request(url, head).await
     }
 }
 
@@ -724,6 +861,98 @@ impl GitHubCli {
             github.fetch_detail(&url, diff).await
         })
         .await
+    }
+
+    /// Read the PR description, file list and diff for the risk review.
+    pub async fn review_material(
+        &self,
+        url: &str,
+    ) -> Result<DeliveryMaterial, ChangeRequestError> {
+        let url = validated_pull_request_url(url)?;
+        let output = self
+            .runner
+            .run(ProcessRequest {
+                args: vec![
+                    "pr".into(),
+                    "view".into(),
+                    url.clone(),
+                    "--json".into(),
+                    "title,body,files,additions,deletions,headRefOid".into(),
+                ],
+                ..github_request()
+            })
+            .await
+            .map_err(classify_run_error)?;
+        if !output.success {
+            return Err(classify_github_failure(&output.stderr));
+        }
+        if output.stdout_truncated {
+            return Err(ChangeRequestError::Decode);
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ReviewView {
+            title: String,
+            #[serde(default)]
+            body: Option<String>,
+            #[serde(default)]
+            files: Vec<ReviewFile>,
+            #[serde(default)]
+            additions: u64,
+            #[serde(default)]
+            deletions: u64,
+            #[serde(default)]
+            head_ref_oid: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct ReviewFile {
+            path: String,
+        }
+        let view: ReviewView =
+            serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)?;
+        let diff = self.diff(&url, true).await?;
+        Ok(DeliveryMaterial {
+            title: view.title,
+            body: view.body.unwrap_or_default(),
+            files: view.files.into_iter().map(|file| file.path).collect(),
+            additions: view.additions,
+            deletions: view.deletions,
+            head: view.head_ref_oid,
+            diff,
+        })
+    }
+
+    /// Merge with `gh pr merge --merge`, refusing to merge if the PR head is
+    /// no longer `head`. Explicit auto-merge action only; never retried here.
+    pub async fn merge_pull_request(
+        &self,
+        url: &str,
+        head: &str,
+    ) -> Result<(), ChangeRequestError> {
+        let url = validated_pull_request_url(url)?;
+        if !nia_proto::change_request_assessment::valid_head_oid(head) {
+            return Err(ChangeRequestError::Decode);
+        }
+        let output = self
+            .runner
+            .run(ProcessRequest {
+                args: vec![
+                    "pr".into(),
+                    "merge".into(),
+                    url.clone(),
+                    "--merge".into(),
+                    "--match-head-commit".into(),
+                    head.to_owned(),
+                ],
+                ..github_request()
+            })
+            .await
+            .map_err(classify_run_error)?;
+        if !output.success {
+            return Err(classify_github_failure(&output.stderr));
+        }
+        self.evict_detail(&url).await;
+        Ok(())
     }
 
     /// Explicit user submission only. Never retry a write after an ambiguous failure.
@@ -2718,6 +2947,33 @@ mod tests {
             }
         }
         assert!(decode_delivery(&input, "https://github.com/acme/nia/pull/12", "acme/nia", "nia/fix", "main").is_err());
+    }
+
+    #[test]
+    fn only_ambiguous_checks_for_the_bound_head_yield_named_diagnostics() {
+        let head = "a".repeat(40);
+        let mut input = verified_delivery_fixture(&head, &"b".repeat(40));
+        let pr = &mut input["data"]["repository"]["pullRequest"];
+        pr["statusCheckRollup"]["state"] = "FAILURE".into();
+        pr["statusCheckRollup"]["contexts"]["totalCount"] = 2.into();
+        pr["statusCheckRollup"]["contexts"]["nodes"] = serde_json::json!([
+            {"name": "integration", "conclusion": "TIMED_OUT"},
+            {"name": "format", "conclusion": "SUCCESS"}
+        ]);
+        let read = |input: &serde_json::Value| {
+            decode_delivery_reading(input, PR, "acme/nia", "nia/fix", "main").unwrap()
+        };
+        let uncertain = read(&input);
+        assert_eq!(uncertain.ci, Some(CiClassification::Unknown));
+        assert_eq!(uncertain.check_signals, vec![CheckSignal { name: "integration".into(), state: "超时" }]);
+        let mut draft = input.clone();
+        draft["data"]["repository"]["pullRequest"]["isDraft"] = true.into();
+        assert!(read(&draft).ci.is_none());
+        assert!(read(&draft).check_signals.is_empty());
+        let mut stale = input;
+        stale["data"]["repository"]["pullRequest"]["headRefOid"] = "c".repeat(40).into();
+        assert_eq!(read(&stale).ci, Some(CiClassification::StaleRevision));
+        assert!(read(&stale).check_signals.is_empty());
     }
 
     #[test]
@@ -5201,6 +5457,58 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             context.head_selectors,
             ["feature/shared"]
         );
+    }
+    #[tokio::test]
+    async fn merge_pull_request_runs_gh_pr_merge_pinned_to_head() {
+        let runner = FakeProcessRunner::with_responses([command_success(Vec::new())]);
+        let github = GitHubCli::with_runner(runner.clone());
+        let url = "https://github.com/acme/nia/pull/7";
+        let head = "a".repeat(40);
+
+        github.merge_pull_request(url, &head).await.unwrap();
+
+        let requests = runner.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].args,
+            [
+                "pr".to_string(),
+                "merge".to_string(),
+                url.to_string(),
+                "--merge".to_string(),
+                "--match-head-commit".to_string(),
+                head,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_pull_request_rejects_a_bad_head_without_running_gh() {
+        let runner = FakeProcessRunner::with_responses(
+            std::iter::empty::<Result<ProcessOutput, ProcessRunError>>(),
+        );
+        let github = GitHubCli::with_runner(runner.clone());
+
+        let result = github
+            .merge_pull_request("https://github.com/acme/nia/pull/7", "not-a-sha")
+            .await;
+
+        assert_eq!(result.unwrap_err(), ChangeRequestError::Decode);
+        assert!(runner.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn merge_pull_request_reports_a_rejected_merge() {
+        let runner = FakeProcessRunner::with_responses([command_failure(
+            "GraphQL: Pull request is not mergeable (mergePullRequest)",
+        )]);
+        let github = GitHubCli::with_runner(runner);
+
+        let result = github
+            .merge_pull_request("https://github.com/acme/nia/pull/7", &"a".repeat(40))
+            .await;
+
+        assert!(result.is_err());
     }
 }
 

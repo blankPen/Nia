@@ -188,7 +188,7 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	if (kind == "side_chat" or kind == "subagent") and extra then
 		tab.chat, tab.title, tab.data = extra.chat, extra.title, extra.data
 	end
-	if (kind == "bot" or kind == "issues") and extra then
+	if (kind == "bot" or kind == "issues" or kind == "tasks") and extra then
 		tab.bot = extra.bot
 	end
 	if kind == "worker" and extra then
@@ -221,12 +221,62 @@ end
 
 -- A tab that is there whatever the person does (a Bot's settings): opened
 -- once per session key, and the tab that was showing goes on showing.
+-- Older tasks tabs were saved without their `bot` (state.open dropped it),
+-- so they are claimed by the Bot asking for the tab; extra copies of a
+-- fixed tab (from an older build that kept adding one) are collapsed into
+-- the first.
 function M.ensure(key: string, kind: Kind, extra: { [string]: any }?): string?
 	local s = peek(key)
+	local bot = if extra then extra.bot else nil
+	local kept: Tab? = nil
+	local dropped: { [string]: boolean } = {}
 	for _, t in s.tabs do
-		if t.kind == kind and (extra == nil or extra.bot == nil or t.bot == extra.bot) then
-			return t.id
+		local legacy = kind == "tasks" and (t.bot == nil or t.bot == "")
+		if t.kind == kind and (bot == nil or t.bot == bot or legacy) then
+			if kept == nil then
+				kept = t
+			else
+				dropped[t.id] = true
+			end
 		end
+	end
+	if kept then
+		local adopt = bot ~= nil and kind == "tasks" and (kept.bot == nil or kept.bot == "")
+		if adopt or next(dropped) ~= nil then
+			local next_s = copy(s)
+			if adopt then
+				for i, t in next_s.tabs do
+					if t.id == kept.id then
+						local claimed = table.clone(t)
+						claimed.bot = bot
+						next_s.tabs[i] = claimed
+						kept = claimed
+					end
+				end
+			end
+			if next(dropped) ~= nil then
+				local tabs = {}
+				for _, t in next_s.tabs do
+					if not dropped[t.id] then
+						table.insert(tabs, t)
+					end
+				end
+				next_s.tabs = tabs
+				local visited = {}
+				for _, id in next_s.visited do
+					if not dropped[id] then
+						table.insert(visited, id)
+					end
+				end
+				next_s.visited = visited
+				if next_s.active and dropped[next_s.active] then
+					next_s.active = kept.id
+					visit(next_s, kept.id)
+				end
+			end
+			write(key, next_s)
+		end
+		return kept.id
 	end
 	local was = s.active
 	local id = M.open(key, kind, extra)

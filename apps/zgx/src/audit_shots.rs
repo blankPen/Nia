@@ -51,8 +51,14 @@ enum Step {
     State(String, serde_json::Value),
 }
 
+/// The scripts the shots run: this folder's `ui/`, or `NIA_ZGX_UI` (a
+/// frozen copy — `scripts/dev.sh shots ... <base>` renders the base
+/// revision's UI for a Before picture with the same binary).
 fn ui_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui")
+    match crate::dev::smoke_switch("NIA_ZGX_UI") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui"),
+    }
 }
 
 fn parse(spec: &str, dark: bool) -> Shot {
@@ -246,17 +252,27 @@ fn audit_shots() {
     let dark = std::env::var_os("AUDIT_LIGHT").is_none();
     let shots = std::env::var("AUDIT_SHOTS").expect("AUDIT_SHOTS: the shots, comma-separated");
     let mut failed = Vec::new();
-    // (Shots apart at commas outside quotes: a target may hold one.)
+    // (Shots apart at commas outside quotes and JSON: a target may hold a
+    // comma, and so may a state's value.)
     let mut specs: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
+    let mut depth = 0usize;
     for c in shots.chars() {
         match c {
             '"' => {
                 quoted = !quoted;
                 current.push(c);
             }
-            ',' if !quoted => specs.push(std::mem::take(&mut current)),
+            '{' | '[' if !quoted => {
+                depth += 1;
+                current.push(c);
+            }
+            '}' | ']' if !quoted => {
+                depth = depth.saturating_sub(1);
+                current.push(c);
+            }
+            ',' if !quoted && depth == 0 => specs.push(std::mem::take(&mut current)),
             _ => current.push(c),
         }
     }

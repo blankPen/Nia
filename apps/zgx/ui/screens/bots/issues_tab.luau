@@ -22,12 +22,12 @@
 
 local ds = require("@ds")
 local Icon = require("@ds/icon")
-local Links = require("@ds/links")
 local toast = require("@ds/toast")
 local bots = require("@account/bots")
 local details = require("@app/screens/bots/ticket_details").new("issues")
 local route = require("@app/screens/shell/route")
 local ListRow = require("@ds/list_row").ListRow
+local pr_tag = require("@app/screens/bots/pr_tag")
 
 local M = {}
 
@@ -43,6 +43,12 @@ local TARGET: { [string]: boolean } = { todo = true, done = true, cancelled = tr
 local dragging = ui.state("bots_issues_dragging", "")
 local drop_over = ui.state("bots_issues_drop_over", "")
 local status_pick = ui.state("bots_issues_status_pick", "")
+local manual_open = ui.state("bots_issue_manual_open", false)
+local manual_target = ui.state("bots_issue_manual_target", {} :: any)
+local manual_pr = ui.state("bots_issue_manual_pr", "")
+local manual_note = ui.state("bots_issue_manual_note", "")
+local manual_error = ui.state("bots_issue_manual_error", "")
+local manual_busy = ui.state("bots_issue_manual_busy", false)
 
 -- The groups, in the order the tab stacks them. `waiting` (a question for a
 -- person) first, as Multica puts Awaiting Decision over the work underway;
@@ -159,14 +165,68 @@ local function change_status(ticket_id: string, status: string, wanted: string, 
 		ticketId = ticket_id,
 		status = wanted,
 		targetDeviceId = device,
-	}):after(function()
-		bots.refresh()
+		prepareManual = if wanted == "done" then true else nil,
+	}):after(function(result: any)
+		if result and result.manualConfirmationRequired then
+			manual_target:set({ ticket = ticket_id, device = device, preview = result })
+			manual_pr:set(result.pullRequest or "")
+			manual_note:set("")
+			manual_error:set("")
+			manual_open:set(true)
+		else
+			bots.refresh()
+		end
 	end, function()
 		toast.show {
 			title = ui.t("bots.issues.status_failed"):get(),
 			tone = "danger",
 		}
 	end)
+end
+
+local function manual_dialog(): Node
+	return ds.Dialog {
+		id = "bots-issue-manual-completion",
+		open = manual_open,
+		title = ui.t("bots.issues.manual_title"):get(),
+		size = "sm",
+		ui.column {
+			gap = "$space.2",
+			ds.Text { ui.t("bots.issues.manual_hint"):get(), wrap = true },
+			ds.TextField { value = manual_pr, placeholder = ui.t("bots.issues.manual_pr"):get(), w_full = true },
+			ds.TextArea { value = manual_note, placeholder = ui.t("bots.issues.manual_note"):get(), rows = 2, w_full = true },
+			ds.Text { manual_error, tone = "danger", wrap = true },
+		},
+		confirm = {
+			label = ui.t("bots.issues.manual_confirm"):get(),
+			busy = manual_busy,
+			disabled = ui.computed(function(): boolean
+				return manual_pr:get():match("%S") == nil or manual_note:get():match("%S") == nil
+			end),
+			on_click = function()
+				local target = manual_target:get()
+				manual_busy:set(true)
+				manual_error:set("")
+				bots.call("SetTicketStatus", {
+					ticketId = target.ticket,
+					targetDeviceId = target.device,
+					status = "done",
+					goalRevision = target.preview.goalRevision,
+					controlRevision = target.preview.controlRevision,
+					resultRevision = target.preview.resultRevision,
+					pullRequest = manual_pr:get(),
+					note = manual_note:get(),
+				}):after(function()
+					manual_busy:set(false)
+					manual_open:set(false)
+					bots.refresh()
+				end, function(err: any)
+					manual_busy:set(false)
+					manual_error:set(if type(err) == "string" and err ~= "" then err else ui.t("bots.issues.status_failed"):get())
+				end)
+			end,
+		},
+	}
 end
 
 -- Whether a carried ticket can land on `key`'s group: only a ticket this
@@ -196,26 +256,14 @@ local function archive(ticket: bots.TicketSummary)
 	end)
 end
 
-local function delete(ticket: bots.TicketSummary)
-	bots.call("DeleteTicket", {
-		ticketId = ticket.id,
-		targetDeviceId = bots.owner_device(ticket),
-	}):after(function()
-		bots.refresh()
-	end, function()
-		toast.show {
-			title = ui.t("bots.issues.delete_failed"):get(),
-			tone = "danger",
-		}
-	end)
-end
-
 -- What sits before a row's actions: the canonical status of a waiting
 -- issue (what it waits for is in its need), the alias on something
 -- underway, or the state an archived issue had.
 local function meta_of(ticket: bots.TicketSummary): string
 	if ticket.archived == true then
-		return if ticket.status and ticket.status ~= "" then status_name(ticket.status) else ""
+		return if ticket.status and ticket.status ~= ""
+			then ui.t("bots.issues.archived_status", { status = status_name(ticket.status) }):get()
+			else ""
 	end
 	if ticket.status == "waiting" then
 		if bots.ticket_state(ticket) == "waiting-external" then
@@ -227,140 +275,6 @@ local function meta_of(ticket: bots.TicketSummary): string
 		return ticket.alias or ""
 	end
 	return ""
-end
-
--- Placeholder links such as `https://github.com/example/repo/pull/7` (or
--- example hosts) are not a real pull request and never render as a PR chip.
-local function placeholder_host(host: string): boolean
-	if host == "localhost" or host == "127.0.0.1" or host == "0.0.0.0" then
-		return true
-	end
-	for _, suffix in ipairs({ ".invalid", ".test", ".example", ".localhost" }) do
-		if #host > #suffix and string.sub(host, #host - #suffix + 1) == suffix then
-			return true
-		end
-	end
-	for _, bad in ipairs({ "example.com", "example.org", "example.net", "example.invalid" }) do
-		if host == bad then
-			return true
-		end
-	end
-	return false
-end
-
-local function placeholder_repo(owner: string, repo: string): boolean
-	for _, bad in ipairs({
-		"example",
-		"example-org",
-		"owner",
-		"placeholder",
-		"your-name",
-		"your-org",
-		"your-username",
-		"yourname",
-		"username",
-	}) do
-		if owner == bad then
-			return true
-		end
-	end
-	for _, bad in ipairs({ "example", "your-repo", "your_repo", "placeholder", "repository" }) do
-		if repo == bad then
-			return true
-		end
-	end
-	return false
-end
-
--- A ticket's pull request link and its short name ("PR #186").
-local function pr_of(ticket: bots.TicketSummary): (string?, string?)
-	local url = ticket.pullRequest
-	if type(url) ~= "string" then
-		return nil, nil
-	end
-	url = string.match(url, "^%s*(.-)%s*$") or ""
-	local rest = string.match(url, "^[Hh][Tt][Tt][Pp][Ss]?://(.+)$")
-	if not rest then
-		return nil, nil
-	end
-	local authority, path = string.match(rest, "^([^/?#]*)(.*)$")
-	if not authority or authority == "" or string.find(authority, "@", 1, true) then
-		return nil, nil
-	end
-	local host = string.lower((string.gsub(authority, ":%d+$", "")))
-	host = (string.gsub(host, "%.$", ""))
-	if not string.find(host, ".", 1, true) or placeholder_host(host) then
-		return nil, nil
-	end
-	local parts: { string } = {}
-	for part in string.gmatch(string.match(path or "", "^[^?#]*") or "", "[^/]+") do
-		table.insert(parts, part)
-	end
-	local marker: number? = nil
-	local number: string? = nil
-	for index = 1, #parts - 1 do
-		local next_part = parts[index + 1]
-		if
-			(
-				parts[index] == "pull"
-				or parts[index] == "merge_requests"
-				or parts[index] == "pull-requests"
-			)
-			and string.match(next_part, "^%d+$")
-			and tonumber(next_part)
-			and tonumber(next_part) > 0
-		then
-			marker = index
-			number = next_part
-			break
-		end
-	end
-	if not marker or not number then
-		return nil, nil
-	end
-	local repo_index = if parts[marker - 1] == "-" then marker - 2 else marker - 1
-	local owner_index = repo_index - 1
-	if owner_index < 1 then
-		return nil, nil
-	end
-	if placeholder_repo(string.lower(parts[owner_index]), string.lower(parts[repo_index])) then
-		return nil, nil
-	end
-	return url, `PR #{number}`
-end
-
--- The PR a ticket's worker opened, as a link that goes where a PR link in
--- the chat goes (the app's browser tab when Nia takes links, else the
--- system's browser). Clicking it never opens the worker row underneath.
-local function pr_chip(ticket: bots.TicketSummary, url: string, label: string): Node
-	return ui.button {
-		id = `bots-issue-pr-{ticket.id}`,
-		class = "bot-issue-pr",
-		label = label,
-		h = 22,
-		shrink = 0,
-		items = "center",
-		gap = "$space.1",
-		px = "$space.1",
-		rounded = "$radius.sm",
-		bg = "$nia.tone.accent.wash",
-		hover = { opacity = 0.85 },
-		active = { bg = "$pressed" },
-		cursor = "pointer",
-		focus = { outline = 2, outline_color = "$accent" },
-		tooltip = url,
-		on_click = function()
-			Links.open(url)
-		end,
-		ds.Icon { name = "pull-request", size = 11, color = "$nia.tone.accent.ink" },
-		ui.text {
-			label,
-			text_size = "$font.size.xs",
-			weight = "$font.weight.medium",
-			color = "$nia.tone.accent.ink",
-			tabular = true,
-		},
-	}
 end
 
 -- A ticket's status mark, as the button that opens the status menu:
@@ -425,7 +339,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 	local code = bots.code(ticket)
 	local title = `{code} · {ticket.title}`
 	local shown = meta_of(ticket)
-	local pr_url, pr_label = pr_of(ticket)
+	local pr_url, pr_label, pr_number = pr_tag.of(ticket)
 	-- An unarchived row is carried by the pointer to a status group; archived
 	-- rows stay put.
 	local draggable = not archived and group.key ~= "waiting-external"
@@ -522,7 +436,7 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 				weight = "$font.weight.medium",
 				color = if archived then "$text.secondary" else "$text.primary",
 			},
-			if pr_url and pr_label then pr_chip(ticket, pr_url, pr_label) else nil,
+			if pr_url and pr_label then pr_tag.chip(ticket, pr_url, pr_label, pr_number) else nil,
 			if shown ~= ""
 				then ui.text {
 					shown,
@@ -551,15 +465,6 @@ local function row(ticket: bots.TicketSummary, id_w: number, open_worker: (any) 
 					tone = "quiet",
 					on_click = function()
 						archive(ticket)
-					end,
-				},
-				ds.IconButton {
-					label = ui.t("bots.issues.delete"):get(),
-					icon = "trash-bin-minimalistic",
-					size = "sm",
-					tone = "danger",
-					on_click = function()
-						delete(ticket)
 					end,
 				},
 			},
@@ -768,6 +673,7 @@ function M.view(bot_id: string, open_worker: (any) -> ()): Node
 		h_full = true,
 		min_h = 0,
 		details.dialog(),
+		manual_dialog(),
 		ui.row {
 			w_full = true,
 			shrink = 0,

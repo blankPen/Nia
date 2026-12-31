@@ -1935,11 +1935,22 @@ end
 -- The Bots screens' own row in the sidebar, over the plugins' pages: one
 -- line to the Bots (their list, board and inbox are tabs of it).
 local BOTS_PAGE = "bots"
+local SCHEDULED_PAGE = "scheduled"
+-- Pages kept out of the sidebar (NIA-100): the Bots tickets row ("Issues")
+-- and the GitHub plugin's pull requests page. Their pages and routes stay,
+-- only the sidebar entries are hidden.
+local HIDDEN_PAGES: { [string]: { [string]: boolean } } = {
+	[BOTS_PAGE] = { board = true },
+	github = { pulls = true },
+}
 local plugin_pages = ui.shared("plugins.pages", {} :: { any })
 local sidebar_pages = ui.computed(function(): { any }
-	local out: { any } = { { plugin = BOTS_PAGE, id = "board", class = "bots-page-row", title = ui.t("bots.tickets_row"):get(), icon = "list" } }
+	local out: { any } = {
+		{ plugin = SCHEDULED_PAGE, id = "list", class = "scheduled-page-row", title = ui.t("scheduled.nav"):get(), icon = "calendar" },
+	}
 	for _, page in plugin_pages:get() do
-		if page.plugin ~= BOTS_PAGE then
+		local hidden = HIDDEN_PAGES[page.plugin]
+		if page.plugin ~= BOTS_PAGE and page.plugin ~= SCHEDULED_PAGE and not (hidden and hidden[page.id]) then
 			table.insert(out, page)
 		end
 	end
@@ -2045,6 +2056,10 @@ M.Sidebar = ui.component(function(props: Props): Node
 				route.bots(page.id or "board")
 				return
 			end
+			if page.plugin == SCHEDULED_PAGE then
+				route.scheduled()
+				return
+			end
 			route.plugin_page(page.plugin, page.id)
 		end,
 		on_search = function()
@@ -2069,6 +2084,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 				-- (The Bots, as Orca keeps them: a block of their own at the
 				-- top of the sidebar, above the projects.)
 				require("@app/screens/bots/section").view(),
+				require("@app/screens/bots/worker_left").view(),
 				project_filter(),
 				filter_notice(),
 			},

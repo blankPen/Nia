@@ -1205,6 +1205,7 @@ mod tests {
             room_gen: None,
             sleep: None,
             bot_id: None,
+            bot_heartbeat: false,
         }
     }
 

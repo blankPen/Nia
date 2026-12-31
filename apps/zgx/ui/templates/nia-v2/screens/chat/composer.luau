@@ -849,9 +849,35 @@ local function Composer(): Node
 			end_edit("commit")
 			return
 		end
-		-- `/btw <prompt>` or `/side <prompt>`: a clean side chat with this
-		-- one's context, its prompt sent once the fork exists
-		-- (screens/chat/lanes).
+		-- `/feedback <描述>`: a user-initiated report; the engine matches the
+		-- words against recent activity logs and queues a background feedback
+		-- analysis run that opens (or dedupes onto) a GitHub Issue.
+		local nia_cmd, nia_args = completions.command_args(shared.text:peek())
+		if nia_cmd == "feedback" then
+			if nia_args == nil or string.match(nia_args, "^%s*$") then
+				own_notice:set { tone = "info", key = "chat.composer.feedback_needs_prompt", dismissable = true }
+				return
+			end
+			shared.text:set("")
+			local chat = session_id:peek() or ""
+			ui.call("feedback.report", { message = nia_args, chat = chat }):after(function(value: any)
+				ui.after(0, function()
+					local code = if type(value) == "table" and type(value.code) == "string" then value.code else "failed"
+					local key = if code == "queued" then "chat.composer.feedback_queued"
+						elseif code == "empty_message" then "chat.composer.feedback_needs_prompt"
+						elseif code == "no_repo" then "chat.composer.feedback_no_repo"
+						elseif code == "no_gh" then "chat.composer.feedback_no_gh"
+						elseif code == "no_logs" then "chat.composer.feedback_no_logs"
+						else "chat.composer.feedback_failed"
+					own_notice:set { tone = if code == "queued" then "info" else "warning", key = key, dismissable = true }
+				end)
+			end, function()
+				ui.after(0, function()
+					own_notice:set { tone = "danger", key = "chat.composer.feedback_failed", dismissable = true }
+				end)
+			end)
+			return
+		end
 		local nia_with_args, btw_prompt = completions.command_args(shared.text:peek())
 		if nia_with_args == "btw" or nia_with_args == "side" then
 			local parent = session_id:peek()
@@ -873,6 +899,11 @@ local function Composer(): Node
 		if nia == "btw" or nia == "side" then
 			-- A bare `/btw` or `/side` keeps the draft; the prompt is the point.
 			own_notice:set { tone = "info", key = "chat.composer.btw_needs_prompt", dismissable = true }
+			return
+		end
+		if nia == "feedback" then
+			-- A bare `/feedback` keeps the draft; the description is the point.
+			own_notice:set { tone = "info", key = "chat.composer.feedback_needs_prompt", dismissable = true }
 			return
 		end
 		if nia then
@@ -966,15 +997,9 @@ local function Composer(): Node
 							store.messages:push(sw)
 						end
 					end
-					store.messages:push {
-						id = mid,
-						role = "user",
-						text = words,
-						attachments = Carried.shown(pack),
-						-- On its way from this moment: the line under it
-						-- says so at once.
-						waiting = "sending",
-					}
+					-- (On its way from this moment: the line under it
+					-- says so at once; its marks show as cards under it.)
+					store.messages:push(Carried.optimistic(mid, words, pack))
 				end
 				deliver(mid)
 			end, mid)
@@ -1644,7 +1669,7 @@ local function Composer(): Node
 				pointer_events = "auto",
 				max_w = motion.spring(
 					ui.computed(function(): number
-						return prefs.conversation_width:get()
+						return prefs.conversation_measure()
 					end),
 					DOCK, "chat_composer_width"
 				),

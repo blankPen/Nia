@@ -354,3 +354,21 @@ test("a bare issue reference in a Bot main chat reply opens that issue's worker 
 	expect(panel.tabs[2].title).to_be("NIA-25 · 补 relay 单测")
 	expect(app:error()).to_be(nil)
 end)
+
+test("a failed tool call leaves a visible marker with action, reason and next step", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1000, 760)
+	app:command("bot_tool_failure")
+	app:frames(40)
+	local tree = app:tree()
+	-- The Bot's vague reply is still there; beside it is the engine's marker.
+	expect(tree).to_contain("抱歉，刚才那一下我没接住")
+	expect(tree).to_contain("Tool call failed")
+	expect(tree).to_contain("新建 Issue「把主会话工具调用失败做成工单」")
+	expect(tree).to_contain("原因：request 必须逐字引用本轮用户原话")
+	expect(tree).to_contain("下一步：把你的要求按原话完整重发一次")
+	-- Raw notice prefix and internal tool names never reach the transcript.
+	expect(tree).never.to_contain("[工具调用失败]")
+	expect(tree).never.to_contain("bot_ticket_create")
+	expect(app:error()).to_be(nil)
+end)
