@@ -69,6 +69,12 @@ pub const BOT_REQUEST_GET: &str = "bot_request_get";
 pub const BOT_REQUEST_PLAN: &str = "bot_request_plan";
 pub const BOT_REQUEST_MATERIALIZE: &str = "bot_request_materialize";
 pub const BOT_ASK_QUESTION: &str = "bot_ask_question";
+pub const BOT_SCHEDULE_CREATE: &str = "bot_schedule_create";
+pub const BOT_SCHEDULE_LIST: &str = "bot_schedule_list";
+pub const BOT_SCHEDULE_UPDATE: &str = "bot_schedule_update";
+pub const BOT_SCHEDULE_DELETE: &str = "bot_schedule_delete";
+pub const BOT_SCHEDULE_RUN: &str = "bot_schedule_run";
+pub const BOT_SCHEDULE_RUNS: &str = "bot_schedule_runs";
 
 /// The minimal toolkit a Bot's home chat keeps. It only converses, splits
 /// work, dispatches, checks progress and reports; reading code, editing,
@@ -94,6 +100,12 @@ pub fn bot_home_tools() -> &'static [&'static str] {
         BOT_RULE_REMEMBER,
         BOT_HEARTBEAT_SUBMIT,
         BOT_ASK_QUESTION,
+        BOT_SCHEDULE_CREATE,
+        BOT_SCHEDULE_LIST,
+        BOT_SCHEDULE_UPDATE,
+        BOT_SCHEDULE_DELETE,
+        BOT_SCHEDULE_RUN,
+        BOT_SCHEDULE_RUNS,
         "get_chat",
         "read_chat",
         QUERY_LOGS,
@@ -141,6 +153,12 @@ fn is_bot_tool(name: &str) -> bool {
             | BOT_TASK_GET
             | BOT_TASK_CANCEL
             | BOT_ASK_QUESTION
+            | BOT_SCHEDULE_CREATE
+            | BOT_SCHEDULE_LIST
+            | BOT_SCHEDULE_UPDATE
+            | BOT_SCHEDULE_DELETE
+            | BOT_SCHEDULE_RUN
+            | BOT_SCHEDULE_RUNS
     )
 }
 
@@ -391,6 +409,85 @@ fn bot_tools() -> Vec<ToolDef> {
                 },
                 "required": ["question", "options"],
                 "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: BOT_SCHEDULE_CREATE,
+            description: "Create a periodic scheduled task the person asked for: at each due time the system runs `prompt` in its own separate agent session (never in this main chat) and appends a quiet `[定时任务回报]` tip to this chat when it finishes. Use only when the person explicitly asks for something to run on a schedule (每天/每隔多久/到点帮我做…); one-off work belongs to bot_task_start. `request` must quote the current user message verbatim. After success, tell the person the task id, the schedule, and the next run time.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "One short line naming the task." },
+                    "prompt": { "type": "string", "description": "What each run should do: goal, scope, what to deliver. Self-contained instructions for the unattended agent." },
+                    "everyMinutes": { "type": "integer", "minimum": 1, "maximum": 10080, "description": "Fixed interval: every N minutes (1 minute to 7 days). Use one of everyMinutes / time / runAt." },
+                    "time": { "type": "string", "description": "Local clock time HH:MM (24h), every day or on `days`. Use one of everyMinutes / time / runAt." },
+                    "days": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 }, "description": "With time: 0=Monday … 6=Sunday; omit for every day." },
+                    "runAt": { "type": "string", "description": "Run once at this RFC 3339 instant with offset, e.g. 2027-01-02T09:00:00+08:00." },
+                    "project": { "type": "string", "description": "Optional project alias or spaceId from bot_board / bot_project_list; omit to run in the task's own folder." },
+                    "request": { "type": "string", "description": "Verbatim current user message that asks for this scheduled task." }
+                },
+                "required": ["name", "prompt", "request"]
+            }),
+        },
+        ToolDef {
+            name: BOT_SCHEDULE_LIST,
+            description: "Periodic scheduled tasks this Bot created: id, name, enabled, schedule, readable scheduleText, nextRunAt, lastRunStatus and a short lastRunSummary. Read-only; use when the person asks what is scheduled or to find a taskId.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: BOT_SCHEDULE_UPDATE,
+            description: "Edit, pause or resume a scheduled task this Bot created. Pass only the fields to change (name, prompt, everyMinutes/time/days/runAt, project, enabled). `request` must quote the current user message verbatim. enabled=false pauses; enabled=true resumes and recomputes the next run from now.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string", "description": "Scheduled task id (`st_…`)." },
+                    "name": { "type": "string" },
+                    "prompt": { "type": "string" },
+                    "everyMinutes": { "type": "integer", "minimum": 1, "maximum": 10080 },
+                    "time": { "type": "string", "description": "Local clock time HH:MM." },
+                    "days": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 } },
+                    "runAt": { "type": "string", "description": "RFC 3339 instant." },
+                    "project": { "type": "string", "description": "Change the bound project (alias or spaceId); an empty string unbinds it." },
+                    "enabled": { "type": "boolean" },
+                    "request": { "type": "string", "description": "Verbatim current user message asking for this change." }
+                },
+                "required": ["taskId", "request"]
+            }),
+        },
+        ToolDef {
+            name: BOT_SCHEDULE_DELETE,
+            description: "Delete one scheduled task this Bot created, together with its run history. `request` must quote the current user message that asks to delete it verbatim.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string" },
+                    "request": { "type": "string", "description": "Verbatim current user message." }
+                },
+                "required": ["taskId", "request"]
+            }),
+        },
+        ToolDef {
+            name: BOT_SCHEDULE_RUN,
+            description: "Run a scheduled task this Bot created once, right now, without changing its schedule or next due time. `request` must quote the current user message that asks to run it verbatim. The run happens in its own session and reports back like a scheduled run.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string" },
+                    "request": { "type": "string", "description": "Verbatim current user message." }
+                },
+                "required": ["taskId", "request"]
+            }),
+        },
+        ToolDef {
+            name: BOT_SCHEDULE_RUNS,
+            description: "Recent runs of one scheduled task this Bot created, newest first: trigger (schedule/manual), status (running/ok/failed/cancelled), startedAt, finishedAt, a short summary or the failure reason, and chatId of the run's own session. Read-only.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                },
+                "required": ["taskId"]
             }),
         },
     ]
@@ -1664,7 +1761,7 @@ impl Tools {
     }
 
     async fn bot_call(&self, method: &str, params: Value) -> anyhow::Result<Value> {
-        match self.nia.call_rpc(method, params).await {
+        match Box::pin(self.nia.call_rpc(method, params)).await {
             Ok(value) => Ok(value),
             Err(nia_rpc::RpcError::UnknownMethod(_)) => anyhow::bail!(
                 "This device's Nia is too old for bots: update Nia and restart it"
@@ -1695,6 +1792,12 @@ impl Tools {
             BOT_REQUEST_GET => self.bot_call(nia_rpc::methods::BOT_REQUEST_GET, json!({})).await,
             BOT_REQUEST_PLAN => self.bot_call(nia_rpc::methods::BOT_REQUEST_PLAN, args).await,
             BOT_REQUEST_MATERIALIZE => self.bot_call(nia_rpc::methods::BOT_REQUEST_MATERIALIZE, args).await,
+            BOT_SCHEDULE_CREATE => Box::pin(self.bot_schedule_create(args)).await,
+            BOT_SCHEDULE_LIST => Box::pin(self.bot_schedule_list()).await,
+            BOT_SCHEDULE_UPDATE => Box::pin(self.bot_schedule_update(args)).await,
+            BOT_SCHEDULE_DELETE => Box::pin(self.bot_schedule_delete(args)).await,
+            BOT_SCHEDULE_RUN => Box::pin(self.bot_schedule_run(args)).await,
+            BOT_SCHEDULE_RUNS => Box::pin(self.bot_schedule_runs(args)).await,
             other => anyhow::bail!("unknown tool: {other}"),
         }
     }
@@ -2007,6 +2110,140 @@ impl Tools {
             "taskId": task.get("id").cloned().unwrap_or_default(),
             "status": task.get("status").cloned().unwrap_or_default(),
         }))
+    }
+
+    /// Copy the schedule fields a tool call carries into RPC params; absent
+    /// keys stay absent so update leaves them unchanged and create reports
+    /// the missing schedule itself.
+    fn schedule_params(args: &Value) -> Value {
+        let mut out = json!({});
+        for key in ["name", "title", "prompt", "instructions", "schedule", "everyMinutes", "time", "days", "runAt", "project", "enabled"] {
+            if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+                out[key] = value.clone();
+            }
+        }
+        out
+    }
+
+    async fn bot_schedule_create(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let required = |key: &str| -> anyhow::Result<&str> {
+            args.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("{key} is required"))
+        };
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| args.get("title").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("name is required: one short line naming the task"))?;
+        let prompt = args
+            .get("prompt")
+            .and_then(Value::as_str)
+            .or_else(|| args.get("instructions").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("prompt is required: what each run should do"))?;
+        let request = required("request")?;
+        let mut params = Self::schedule_params(&args);
+        params["botId"] = json!(bot_id);
+        params["name"] = json!(name);
+        params["prompt"] = json!(prompt);
+        params["request"] = json!(request);
+        self.bot_call(nia_rpc::methods::BOT_SCHEDULE_CREATE, params).await
+    }
+
+    async fn bot_schedule_list(&self) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let tasks = self
+            .bot_call(nia_rpc::methods::BOT_SCHEDULE_LIST, json!({ "botId": bot_id }))
+            .await?;
+        Ok(json!({ "tasks": tasks }))
+    }
+
+    async fn bot_schedule_update(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let task_id = args
+            .get("taskId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("taskId is required"))?;
+        let request = args
+            .get("request")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("request is required: quote the current user message verbatim"))?;
+        let mut params = Self::schedule_params(&args);
+        params["botId"] = json!(bot_id);
+        params["taskId"] = json!(task_id);
+        params["request"] = json!(request);
+        self.bot_call(nia_rpc::methods::BOT_SCHEDULE_UPDATE, params).await
+    }
+
+    async fn bot_schedule_delete(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let task_id = args
+            .get("taskId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("taskId is required"))?;
+        let request = args
+            .get("request")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("request is required: quote the current user message verbatim"))?;
+        self.bot_call(
+            nia_rpc::methods::BOT_SCHEDULE_DELETE,
+            json!({ "botId": bot_id, "taskId": task_id, "request": request }),
+        )
+        .await
+    }
+
+    async fn bot_schedule_run(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let task_id = args
+            .get("taskId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("taskId is required"))?;
+        let request = args
+            .get("request")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("request is required: quote the current user message verbatim"))?;
+        self.bot_call(
+            nia_rpc::methods::BOT_SCHEDULE_RUN,
+            json!({ "botId": bot_id, "taskId": task_id, "request": request }),
+        )
+        .await
+    }
+
+    async fn bot_schedule_runs(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let task_id = args
+            .get("taskId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("taskId is required"))?;
+        let mut params = json!({ "botId": bot_id, "taskId": task_id });
+        if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+            params["limit"] = json!(limit);
+        }
+        let runs = self
+            .bot_call(nia_rpc::methods::BOT_SCHEDULE_RUNS, params)
+            .await?;
+        Ok(json!({ "runs": runs }))
     }
 
     async fn bot_project_list(&self) -> anyhow::Result<Value> {
@@ -2437,6 +2674,8 @@ impl Tools {
             | BOT_TASK_START | BOT_TASK_LIST | BOT_TASK_GET | BOT_TASK_CANCEL
             | BOT_REQUEST_GET | BOT_REQUEST_PLAN | BOT_REQUEST_MATERIALIZE
             | BOT_ASK_QUESTION
+            | BOT_SCHEDULE_CREATE | BOT_SCHEDULE_LIST | BOT_SCHEDULE_UPDATE
+            | BOT_SCHEDULE_DELETE | BOT_SCHEDULE_RUN | BOT_SCHEDULE_RUNS
                 if self.is_bot() =>
             {
                 return Box::pin(self.bot_tool(name, args))
@@ -4115,6 +4354,46 @@ mod tests {
                         "suggestions": params.get("suggestions").and_then(Value::as_array).map_or(0, Vec::len),
                     }))
                 }
+                methods::BOT_SCHEDULE_CREATE | methods::BOT_SCHEDULE_UPDATE => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": params.get("taskId").cloned().unwrap_or(json!("st_1")),
+                        "name": params.get("name").cloned().unwrap_or(json!("依赖巡检")),
+                        "prompt": params.get("prompt").cloned().unwrap_or(json!("检查依赖更新")),
+                        "enabled": params.get("enabled").cloned().unwrap_or(json!(true)),
+                        "scheduleText": params.get("everyMinutes").map(|_| "每 15 分钟").unwrap_or("每天 09:00"),
+                        "nextRunAt": "2027-01-01T09:00:00+08:00",
+                        "runCount": 0,
+                    }))
+                }
+                methods::BOT_SCHEDULE_LIST => RpcReply::Value(json!([{
+                    "id": "st_1", "name": "依赖巡检", "enabled": true,
+                    "scheduleText": "每 15 分钟", "nextRunAt": "2027-01-01T09:00:00+08:00",
+                    "runCount": 0,
+                }])),
+                methods::BOT_SCHEDULE_DELETE => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    RpcReply::Value(json!({ "deleted": true }))
+                }
+                methods::BOT_SCHEDULE_RUN => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": "sr_1", "taskId": params["taskId"], "trigger": "manual", "status": "running",
+                    }))
+                }
+                methods::BOT_SCHEDULE_RUNS => RpcReply::Value(json!([{
+                    "id": "sr_1", "taskId": params["taskId"], "trigger": "schedule", "status": "ok",
+                    "summary": "无异常", "startedAt": "2027-01-01T08:00:00+08:00",
+                }])),
                 other => return Err(RpcError::UnknownMethod(other.into())),
             })
         }
@@ -4977,8 +5256,11 @@ mod tests {
         assert!(desk.has(BOT_REQUEST_PLAN));
         assert!(desk.has(BOT_REQUEST_MATERIALIZE));
         assert!(desk.has(BOT_ASK_QUESTION));
-        assert_eq!(desk.list_for_mcp(false).await.len(), 18);
-        assert_eq!(desk.list_for_mcp(true).await.len(), 18);
+        assert!(desk.has(BOT_SCHEDULE_CREATE));
+        assert!(desk.has(BOT_SCHEDULE_LIST));
+        assert!(desk.has(BOT_SCHEDULE_UPDATE));
+        assert_eq!(desk.list_for_mcp(false).await.len(), 24);
+        assert_eq!(desk.list_for_mcp(true).await.len(), 24);
         for name in [
             "create_chat",
             "list_chats",
@@ -6721,6 +7003,107 @@ mod tests {
             let writes = world.writes.lock().unwrap();
             let (_, params) = writes.last().unwrap();
             assert!(params.get("branchSlug").is_none(), "{params}");
+        }
+    }
+
+    #[tokio::test]
+    async fn bot_schedule_tools_forward_to_the_bot_scoped_rpc() {
+        let world = Arc::new(World::default());
+        let home = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-bot-home".into()),
+                device_id: Some("dev-local".into()),
+                bot_id: Some("bot_1".into()),
+                ..Default::default()
+            },
+        );
+        for name in [
+            BOT_SCHEDULE_CREATE,
+            BOT_SCHEDULE_LIST,
+            BOT_SCHEDULE_UPDATE,
+            BOT_SCHEDULE_DELETE,
+            BOT_SCHEDULE_RUN,
+            BOT_SCHEDULE_RUNS,
+        ] {
+            assert!(home.has(name), "{name} must be offered to a Bot home chat");
+        }
+        // Missing fields are refused before any RPC is sent.
+        assert!(home.call(BOT_SCHEDULE_CREATE, json!({"name": "x", "prompt": "y"})).await.is_err());
+        assert!(home.call(BOT_SCHEDULE_CREATE, json!({"name": "x", "prompt": "y", "everyMinutes": 15})).await.is_err());
+        assert!(home.call(BOT_SCHEDULE_UPDATE, json!({"taskId": "st_1", "enabled": false})).await.is_err());
+        assert!(home.call(BOT_SCHEDULE_DELETE, json!({"taskId": "st_1"})).await.is_err());
+        assert!(home.call(BOT_SCHEDULE_RUN, json!({"taskId": "st_1"})).await.is_err());
+
+        let created = home
+            .call(
+                BOT_SCHEDULE_CREATE,
+                json!({
+                    "name": "依赖巡检", "prompt": "检查依赖更新", "everyMinutes": 15,
+                    "project": "nia", "request": "每 15 分钟帮我检查依赖",
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created["id"], "st_1");
+        assert_eq!(created["scheduleText"], "每 15 分钟");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::BOT_SCHEDULE_CREATE);
+            assert_eq!(params["botId"], "bot_1");
+            assert_eq!(params["everyMinutes"], 15);
+            assert_eq!(params["project"], "nia");
+            assert_eq!(params["request"], "每 15 分钟帮我检查依赖");
+        }
+
+        let listed = home.call(BOT_SCHEDULE_LIST, json!({})).await.unwrap();
+        assert_eq!(listed["tasks"][0]["id"], "st_1", "{listed}");
+        assert_eq!(world.reads.lock().unwrap().len(), 0);
+
+        let updated = home
+            .call(
+                BOT_SCHEDULE_UPDATE,
+                json!({"taskId": "st_1", "enabled": false, "request": "先停用一下"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated["enabled"], false);
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::BOT_SCHEDULE_UPDATE);
+            assert_eq!(params["taskId"], "st_1");
+            assert_eq!(params["enabled"], false);
+        }
+
+        let run = home
+            .call(BOT_SCHEDULE_RUN, json!({"taskId": "st_1", "request": "立即运行一次"}))
+            .await
+            .unwrap();
+        assert_eq!(run["status"], "running");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::BOT_SCHEDULE_RUN);
+            assert_eq!(params["botId"], "bot_1");
+            assert_eq!(params["taskId"], "st_1");
+        }
+        let runs = home
+            .call(BOT_SCHEDULE_RUNS, json!({"taskId": "st_1", "limit": 5}))
+            .await
+            .unwrap();
+        assert_eq!(runs["runs"][0]["summary"], "无异常");
+        let deleted = home
+            .call(BOT_SCHEDULE_DELETE, json!({"taskId": "st_1", "request": "删掉吧"}))
+            .await
+            .unwrap();
+        assert_eq!(deleted["deleted"], true);
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::BOT_SCHEDULE_DELETE);
+            assert_eq!(params["request"], "删掉吧");
         }
     }
 

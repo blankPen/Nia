@@ -37,6 +37,8 @@ local PREFIXES = {
 	-- marker (which action, why, what to do next), not the Bot's words.
 	{ prefix = "[工具调用失败]", kind = "tool_failure" },
 	{ prefix = "[心跳]", kind = "heartbeat" },
+	-- A Bot-created scheduled task finished: a quiet tip, never a user message.
+	{ prefix = "[定时任务回报]", kind = "scheduled" },
 	-- Context rotation handover packet: model context, not a person's words.
 	{ prefix = "[换脑]", kind = "internal" },
 }
@@ -91,6 +93,30 @@ local function parse_notice(text: any): any?
 			id = first,
 			title = "",
 			detail = if text_summary ~= "" then text_summary else nil,
+			at = at,
+		}
+	end
+	if kind == "scheduled" then
+		-- `[定时任务回报] {task}\n触发时间：{at}\n{已完成|失败}：{summary}`
+		local at = nil
+		local summary = {}
+		for line in string.gmatch(body, "[^\n]+") do
+			local l = trim(line)
+			local hit = string.match(l, "^触发时间：(.*)$")
+			if hit then
+				at = trim(hit)
+			elseif l ~= "" then
+				table.insert(summary, l)
+			end
+		end
+		if first == "" then
+			return nil
+		end
+		return {
+			kind = "scheduled",
+			id = "",
+			title = first,
+			detail = if #summary > 0 then trim(table.concat(summary, " ")) else nil,
 			at = at,
 		}
 	end

@@ -600,6 +600,8 @@ return {
 	["ds.transcript.ticket_warning"] = "Channel delivery failed",
 	["ds.transcript.ticket_heartbeat"] = "Heartbeat",
 	["ds.transcript.ticket_heartbeat_at"] = "Triggered {at}",
+	["ds.transcript.ticket_scheduled"] = "Scheduled task",
+	["ds.transcript.ticket_scheduled_at"] = "Triggered {at}",
 	["ds.transcript.ticket_notice"] = "Notice",
 	["ds.transcript.switched"] = "Switched from {from} to {to}",
 	["ds.transcript.message_from"] = "Message from",

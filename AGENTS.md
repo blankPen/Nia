@@ -382,6 +382,7 @@ GitHub Release 发出去后，`release.yml` 的 `gitcode` job 会把**同一批�
 - **协议与文档**：`crates/proto` 是线上类型（引擎与客户端共享）；`crates/doc` 是会话文档与命令载荷。设备间经 relay 传密文。
 - **harness**：`crates/harness` 包装各家代理（Claude Code、Codex、Cursor、Devin、OpenCode、Grok、Hermes、Pi、Antigravity、Muse、Fx、Mock），用它们各自的 MCP / ACP / CLI 协议驱动。
 - **`crates/mcp`**：Nia 反过来给代理的 MCP server —— 代理用它开子会话、看设备、发远程命令。
+- **Bot 定时任务**：用户可以让 Bot 创建周期性任务，到点在独立会话里执行，结果以 `[定时任务回报]` 轻量提示回到主会话；到点触发不构成用户授权，不能合并、审批、取消工单等。边界与入口见 `docs/bot-scheduled-tasks.md`。
 - **移动端**：`crates/mobile` 定义 UniFFI，Swift（UIKit）与 Kotlin（Compose）只负责画界面与手势；Rust 那边做同步、文本排版、虚拟化、终端模拟。手机上不跑代理。
 - **relay**（`relay/`，Node）：只做传输，**从不持有私钥、群组密钥或配对码**。配对是 6 位匹配码：relay 只存 `HMAC(pepper, PBKDF2(code, salt))` 校验值，pepper 是 relay 自己的密钥、不在库里（所以库被整个拿走也枚举不出码），拿到正确配对码就算获准，没有批准步骤；群组密钥由两台设备 X25519 + HKDF 自行协商（域分隔 `nia/pair-group/v1`），后来加入的设备由成员用 AES-256-GCM 包装后经 relay 转交。
 - **界面**：`apps/zgx/ui` 是 Luau（热重载），`ds/` 是设计系统，主题 token 命名空间是 `$nia.*`，模板是 `nia-v2` / `nia-v3`，插件是签名的 `.nia-plugin`。

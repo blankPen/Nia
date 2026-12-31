@@ -579,7 +579,7 @@ local function ticket_notice(m: Message, max_w: number): Node
 		then "warning"
 		elseif kind == "failure" or kind == "exception" or kind == "warning" then "danger"
 		elseif kind == "verified" then "success"
-		elseif kind == "progress" or kind == "delivery" or kind == "task" then "neutral"
+		elseif kind == "progress" or kind == "delivery" or kind == "task" or kind == "scheduled" then "neutral"
 		else "info"
 	local key = if kind == "waiting"
 		then "ds.transcript.ticket_waiting"
@@ -588,6 +588,7 @@ local function ticket_notice(m: Message, max_w: number): Node
 		elseif kind == "exception" then "ds.transcript.ticket_exception"
 		elseif kind == "delivery" then "ds.transcript.ticket_delivery"
 		elseif kind == "task" then "ds.transcript.ticket_task"
+		elseif kind == "scheduled" then "ds.transcript.ticket_scheduled"
 		elseif kind == "warning" then "ds.transcript.ticket_warning"
 		elseif kind == "heartbeat" then "ds.transcript.ticket_heartbeat"
 		elseif kind == "notice" then "ds.transcript.ticket_notice"
@@ -598,6 +599,9 @@ local function ticket_notice(m: Message, max_w: number): Node
 	local heading = t.id or ""
 	if kind == "heartbeat" and t.at and t.at ~= "" then
 		heading = locale.s("ds.transcript.ticket_heartbeat_at", { at = t.at })
+	elseif kind == "scheduled" and t.at and t.at ~= "" then
+		local when = locale.s("ds.transcript.ticket_scheduled_at", { at = t.at })
+		heading = if t.title and t.title ~= "" then `{t.title} · {when}` else when
 	elseif t.title and t.title ~= "" then
 		heading = if heading ~= "" then `{heading} · {t.title}` else t.title
 	end

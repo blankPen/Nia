@@ -294,6 +294,25 @@ pub mod methods {
     /// `{runId}` → `ScheduledTaskRun`. Interrupts its chat and marks the run
     /// cancelled.
     pub const CANCEL_SCHEDULED_TASK_RUN: &str = "CancelScheduledTaskRun";
+    /// Bot-facing scheduled tasks (the `bot_schedule_*` tools). Only a Bot's
+    /// main chat may call them, and only for tasks that Bot created; `list`
+    /// needs no quote, every mutation carries `request` quoting the current
+    /// user turn verbatim.
+    /// `{botId, name, prompt, everyMinutes|time[/days]|runAt|schedule,
+    /// project?, request}` → task view `{id, name, schedule, scheduleText,
+    /// nextRunAt, ...}`.
+    pub const BOT_SCHEDULE_CREATE: &str = "BotScheduleCreate";
+    /// `{botId}` → this Bot's scheduled task views, oldest first.
+    pub const BOT_SCHEDULE_LIST: &str = "BotScheduleList";
+    /// `{botId, taskId, request, name?, prompt?, schedule fields?, enabled?,
+    /// project?}` → the updated task view.
+    pub const BOT_SCHEDULE_UPDATE: &str = "BotScheduleUpdate";
+    /// `{botId, taskId, request}` → `{deleted}`.
+    pub const BOT_SCHEDULE_DELETE: &str = "BotScheduleDelete";
+    /// `{botId, taskId, request}` → the started run (status `running`).
+    pub const BOT_SCHEDULE_RUN: &str = "BotScheduleRun";
+    /// `{botId, taskId, limit?}` → this Bot task's runs, newest first.
+    pub const BOT_SCHEDULE_RUNS: &str = "BotScheduleRuns";
     /// `{botId, text, topic?}` → `{stored}`. Writes one line into `MEMORY.md`
     /// (or `memory/<topic>.md`, leaving an index line that points at it); a
     /// duplicate is not written twice.
@@ -1129,6 +1148,12 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::GET_BOT_TASK
             | methods::CREATE_BOT_TASK
             | methods::CANCEL_BOT_TASK
+            | methods::BOT_SCHEDULE_CREATE
+            | methods::BOT_SCHEDULE_LIST
+            | methods::BOT_SCHEDULE_UPDATE
+            | methods::BOT_SCHEDULE_DELETE
+            | methods::BOT_SCHEDULE_RUN
+            | methods::BOT_SCHEDULE_RUNS
             | methods::BOT_MEMORY_REMEMBER
             | methods::BOT_RULE_REMEMBER
             | methods::LIST_BOT_SKILLS

@@ -28,6 +28,8 @@ use nia_frontdesk::tools::{
     BOT_MEMORY_SEARCH, BOT_PROJECT_LIST, BOT_TICKET_ANSWER, BOT_TICKET_CANCEL,
     BOT_TICKET_CREATE, BOT_TICKET_GET, BOT_TICKET_LIST, BOT_TICKET_STEER, BOT_TICKET_UPDATE,
     BOT_REQUEST_GET, BOT_REQUEST_PLAN, BOT_REQUEST_MATERIALIZE, BOT_HEARTBEAT_SUBMIT,
+    BOT_SCHEDULE_CREATE, BOT_SCHEDULE_DELETE, BOT_SCHEDULE_LIST, BOT_SCHEDULE_RUN,
+    BOT_SCHEDULE_RUNS, BOT_SCHEDULE_UPDATE,
     BOT_SKILL_INSTALL, BOT_SKILL_LIST, BOT_SKILL_READ, ToolCall,
 };
 use nia_harness::{Harness, HarnessError, RunControls};
@@ -315,6 +317,11 @@ impl ToolExecutor for NativeToolbox {
                 Ok(outcome) => outcome,
                 Err(outcome) => outcome,
             }
+        } else if call.name == BOT_SCHEDULE_RUN {
+            match self.schedule_run(&call.input, ctx).await {
+                Ok(outcome) => outcome,
+                Err(outcome) => outcome,
+            }
         } else if call.name == BOT_ASK_QUESTION {
             match self.ask_question(&call.input, ctx).await {
                 Ok(outcome) => outcome,
@@ -387,6 +394,11 @@ impl NativeToolbox {
             n if n == BOT_HEARTBEAT_SUBMIT => self.heartbeat_submit(&call.input, ctx),
             n if n == BOT_SKILL_LIST => self.skill_list(),
             n if n == BOT_SKILL_READ => self.skill_read(&call.input, ctx),
+            n if n == BOT_SCHEDULE_CREATE => self.schedule_create(&call.input, ctx),
+            n if n == BOT_SCHEDULE_LIST => self.schedule_list(),
+            n if n == BOT_SCHEDULE_UPDATE => self.schedule_update(&call.input, ctx),
+            n if n == BOT_SCHEDULE_DELETE => self.schedule_delete(&call.input, ctx),
+            n if n == BOT_SCHEDULE_RUNS => self.schedule_runs(&call.input),
             other => Err(ToolOutcome::error(format!("unknown tool: {other}"))),
         }
     }
@@ -599,6 +611,98 @@ impl NativeToolbox {
             ToolOutcome::ok(ticket_json(&receipt.ticket, receipt.reused).to_string())
                 .with_receipt(receipt_for(&receipt.ticket, receipt.reused)),
         )
+    }
+
+    /// 写操作先要求本轮有用户原话，再核对 request 逐字引用。定时任务的
+    /// 写操作和开单一样：notice、心跳、定时任务回报轮次都不能授权。
+    fn schedule_allow(&self, args: &Value, ctx: &ToolContext) -> Result<(), ToolOutcome> {
+        self.allow(ctx)?;
+        let request = arg_str(args, "request")
+            .ok_or_else(|| ToolOutcome::error("缺少 request：必须逐字引用本轮用户原话"))?;
+        nia_frontdesk::verify_quote(&ctx.user_words(), request).map_err(ToolOutcome::error)
+    }
+
+    fn schedule_create(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        self.schedule_allow(args, ctx)?;
+        let task = crate::bot::scheduled_tools::create(&self.deps, &self.bot.id, args)
+            .map_err(|error| ToolOutcome::error(error.to_string()))?;
+        let view = crate::bot::scheduled_tools::task_view(&task);
+        let receipt = format!(
+            "已创建定时任务 {}「{}」：{}，下次触发 {}",
+            task.id,
+            task.name,
+            task.schedule.describe(),
+            task.next_run_at
+                .map(nia_proto::local_time::local_display)
+                .unwrap_or_else(|| "未启用".into())
+        );
+        Ok(ToolOutcome::ok(view.to_string()).with_receipt(receipt))
+    }
+
+    fn schedule_list(&self) -> Result<ToolOutcome, ToolOutcome> {
+        let tasks = crate::bot::scheduled_tools::list(&self.deps, &self.bot.id)
+            .map_err(|error| ToolOutcome::error(error.to_string()))?;
+        let rows: Vec<Value> = tasks
+            .iter()
+            .map(crate::bot::scheduled_tools::task_view)
+            .collect();
+        Ok(ToolOutcome::ok(json!({ "tasks": rows }).to_string()))
+    }
+
+    fn schedule_update(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        self.schedule_allow(args, ctx)?;
+        let task_id = arg_str(args, "taskId")
+            .ok_or_else(|| ToolOutcome::error("taskId is required"))?;
+        let task = crate::bot::scheduled_tools::update(&self.deps, &self.bot.id, task_id, args)
+            .map_err(|error| ToolOutcome::error(error.to_string()))?;
+        let view = crate::bot::scheduled_tools::task_view(&task);
+        let receipt = format!(
+            "定时任务 {}「{}」已更新：{}，{}",
+            task.id,
+            task.name,
+            task.schedule.describe(),
+            if task.enabled { "已启用" } else { "已停用" }
+        );
+        Ok(ToolOutcome::ok(view.to_string()).with_receipt(receipt))
+    }
+
+    fn schedule_delete(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        self.schedule_allow(args, ctx)?;
+        let task_id = arg_str(args, "taskId")
+            .ok_or_else(|| ToolOutcome::error("taskId is required"))?;
+        let deleted = crate::bot::scheduled_tools::delete(&self.deps, &self.bot.id, task_id)
+            .map_err(|error| ToolOutcome::error(error.to_string()))?;
+        Ok(ToolOutcome::ok(json!({ "deleted": deleted, "taskId": task_id }).to_string())
+            .with_receipt(format!("已删除定时任务 {task_id}")))
+    }
+
+    fn schedule_runs(&self, args: &Value) -> Result<ToolOutcome, ToolOutcome> {
+        let task_id = arg_str(args, "taskId")
+            .ok_or_else(|| ToolOutcome::error("taskId is required"))?;
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .min(100) as u32;
+        let runs = crate::bot::scheduled_tools::runs(&self.deps, &self.bot.id, task_id, limit)
+            .map_err(|error| ToolOutcome::error(error.to_string()))?;
+        let rows: Vec<Value> = runs
+            .iter()
+            .map(crate::bot::scheduled_tools::run_view)
+            .collect();
+        Ok(ToolOutcome::ok(json!({ "runs": rows }).to_string()))
+    }
+
+    async fn schedule_run(&self, args: &Value, ctx: &ToolContext) -> Result<ToolOutcome, ToolOutcome> {
+        self.schedule_allow(args, ctx)?;
+        let task_id = arg_str(args, "taskId")
+            .ok_or_else(|| ToolOutcome::error("taskId is required"))?;
+        let run = crate::bot::scheduled_tools::run_now(&self.deps, &self.bot.id, task_id)
+            .await
+            .map_err(|error| ToolOutcome::error(error.to_string()))?;
+        let view = crate::bot::scheduled_tools::run_view(&run);
+        Ok(ToolOutcome::ok(view.to_string())
+            .with_receipt(format!("已开始试运行定时任务 {task_id}（运行 {}）", run.id)))
     }
 
     /// 心跳会话专用的结构化提交入口：心跳回合没有用户原话，不能走 `allow`，
@@ -2009,7 +2113,13 @@ impl Harness for NativeHarness {
         let bot_id = self.bot.id.clone();
         let tools: Vec<String> = nia_frontdesk::tools::bot_tools()
             .into_iter()
-            .filter(|tool| input.source == "heartbeat" || tool.name != BOT_HEARTBEAT_SUBMIT)
+            .filter(|tool| {
+                if input.source == "heartbeat" {
+                    !nia_frontdesk::tools::is_schedule_tool(&tool.name)
+                } else {
+                    tool.name != BOT_HEARTBEAT_SUBMIT
+                }
+            })
             .map(|tool| tool.name)
             .collect();
         let cwd = request.cwd.clone();

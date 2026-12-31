@@ -31,6 +31,9 @@ pub struct NewScheduledTask {
     /// Required when the schedule is a webhook with a signature check.
     pub webhook_secret: Option<String>,
     pub enabled: bool,
+    /// Set when a Bot created the task from its main chat; `None` for tasks
+    /// made from the person's form.
+    pub bot_id: Option<String>,
 }
 
 /// What editing a task may change. An empty `webhook_secret` on a task that
@@ -119,6 +122,7 @@ pub(super) fn prepare(conn: &Connection) -> Result<()> {
         ("workspace_json", "TEXT"),
         ("model_json", "TEXT"),
         ("webhook_secret", "TEXT"),
+        ("bot_id", "TEXT"),
     ] {
         if !existing.contains(column) {
             conn.execute(
@@ -232,6 +236,7 @@ fn read_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledTask> {
         workspace,
         model,
         schedule,
+        bot_id: row.get("bot_id").ok().flatten(),
         webhook,
         enabled: row.get::<_, i64>("enabled")? != 0,
         next_run_at: optional_timestamp(row.get("next_run_at")?),
@@ -300,6 +305,19 @@ impl BotStore {
         })
     }
 
+    /// Tasks one Bot created from its main chat, oldest first.
+    pub fn scheduled_tasks_for_bot(&self, bot_id: &str) -> Result<Vec<ScheduledTask>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(&format!(
+                "{TASK_SELECT} WHERE t.bot_id = ?1 ORDER BY t.created_at ASC, t.rowid ASC"
+            ))?;
+            let rows = statement
+                .query_map([bot_id], read_task)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
     pub fn create_scheduled_task(&self, new: &NewScheduledTask) -> Result<ScheduledTask> {
         normalize_new(new)?;
         let id = crate::ids::new_scheduled_task_id();
@@ -324,10 +342,10 @@ impl BotStore {
             conn.execute(
                 "INSERT INTO scheduled_tasks (id, name, prompt, project_space_id, project_name,
                      project_path, device_id, device_name, thread_mode, workspace_json,
-                     model_json, schedule_json, webhook_secret, enabled, next_run_at,
+                     model_json, schedule_json, webhook_secret, bot_id, enabled, next_run_at,
                      created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                     ?16, ?16)",
+                     ?16, ?17, ?17)",
                 params![
                     id,
                     name,
@@ -342,6 +360,7 @@ impl BotStore {
                     model_json,
                     schedule_json,
                     secret,
+                    new.bot_id.as_deref().map(str::trim).filter(|id| !id.is_empty()),
                     i64::from(new.enabled),
                     next_run_at.map(|at| at.timestamp()),
                     now.timestamp(),
@@ -380,6 +399,7 @@ impl BotStore {
             schedule: patch.schedule.clone(),
             webhook_secret: patch.webhook_secret.clone(),
             enabled: true,
+            bot_id: None,
         };
         normalize_new(&probe)?;
         let now = Utc::now();
@@ -809,6 +829,7 @@ mod tests {
             schedule: ScheduleSpec::Interval { every_minutes: 30 },
             webhook_secret: None,
             enabled: true,
+            bot_id: None,
         }
     }
 
@@ -942,6 +963,47 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].chat_id.as_deref(), Some("chat_1"));
         assert!(store.running_scheduled_runs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tasks_are_scoped_to_the_bot_that_created_them() {
+        let store = BotStore::open_in_memory().unwrap();
+        let form = store.create_scheduled_task(&new_task("表单")).unwrap();
+        assert!(form.bot_id.is_none());
+        let mut owned = new_task("Bot 的");
+        owned.bot_id = Some("bot_1".into());
+        let bot_task = store.create_scheduled_task(&owned).unwrap();
+        assert_eq!(bot_task.bot_id.as_deref(), Some("bot_1"));
+        let ids = |rows: Vec<ScheduledTask>| rows.into_iter().map(|task| task.id).collect::<Vec<_>>();
+        assert_eq!(ids(store.scheduled_tasks_for_bot("bot_1").unwrap()), vec![bot_task.id.clone()]);
+        assert!(store.scheduled_tasks_for_bot("bot_2").unwrap().is_empty());
+        // The person's list still shows both; an edit keeps the owner.
+        assert_eq!(store.scheduled_tasks().unwrap().len(), 2);
+        let edited = store
+            .update_scheduled_task(
+                &bot_task.id,
+                &ScheduledTaskPatch {
+                    name: "改名".into(),
+                    prompt: bot_task.prompt.clone(),
+                    project_space_id: None,
+                    project_name: None,
+                    project_path: None,
+                    device_id: None,
+                    device_name: None,
+                    thread_mode: ScheduledThreadMode::NewThread,
+                    workspace: ScheduledWorkspace::Root,
+                    model: None,
+                    schedule: bot_task.schedule.clone(),
+                    webhook_secret: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(edited.name, "改名");
+        assert_eq!(edited.bot_id.as_deref(), Some("bot_1"));
+        assert_eq!(ids(store.scheduled_tasks_for_bot("bot_1").unwrap()), vec![bot_task.id.clone()]);
+        // Old ledgers get the new column on open; rows without it read as None.
+        assert!(store.delete_scheduled_task(&bot_task.id).unwrap());
+        assert!(store.scheduled_tasks_for_bot("bot_1").unwrap().is_empty());
     }
 
     #[test]

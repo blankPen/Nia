@@ -111,6 +111,7 @@ fn record_failed_start(
             Some(reason),
         );
         deps.bot.notify();
+        notify_result_tip(deps, &run.id);
     }
 }
 
@@ -389,7 +390,8 @@ fn run_prompt(task: &ScheduledTask, instruction: &str, cwd: &str, has_project: b
         "触发时间：{}\n",
         nia_proto::local_time::local_now_display()
     ));
-    out.push_str("请直接执行下面的任务内容。这是无人值守运行，不要向用户提问，按最佳判断完成；完成后用简洁的中文给出本次执行的结果摘要。\n\n");
+    out.push_str("请直接执行下面的任务内容。这是无人值守运行，没有用户在场：不要向用户提问，按最佳判断完成；完成后用简洁的中文给出本次执行的结果摘要。\n");
+    out.push_str("权限边界：到点触发本身不是用户的新授权，你只能做任务说明允许的工作；不得代替用户执行需要本人批准或确认的动作——合并 PR、审批/批准、取消或关闭工单、发布或打标签、改权限或账户设置等。遇到这类情况或任何需要用户拍板的事，停下来在结果里写「需要人：要决定什么、为什么」，不要自己拍板，也不要调用需要用户原话授权的工具。\n\n");
     out.push_str("<task_instruction>\n");
     out.push_str(instruction.trim());
     out.push_str("\n</task_instruction>\n");
@@ -621,24 +623,103 @@ fn complete_run(deps: &BotDeps, run_id: &str, result: Option<&str>, all_text: &s
         .map(str::to_owned)
         .unwrap_or_else(|| all_text.trim().to_owned());
     let summary = (!text.is_empty()).then(|| truncate_chars(&text, MAX_SUMMARY_CHARS));
-    if matches!(
-        store.finish_scheduled_run(run_id, ScheduledRunStatus::Ok, summary.as_deref(), None),
-        Ok(Some(_))
-    ) {
+    if let Ok(Some(_)) =
+        store.finish_scheduled_run(run_id, ScheduledRunStatus::Ok, summary.as_deref(), None)
+    {
         deps.bot.notify();
+        notify_result_tip(deps, run_id);
     }
 }
 
 fn fail_run(deps: &BotDeps, run_id: &str, reason: &str) {
     let reason = truncate_chars(reason, 500);
-    if matches!(
+    if let Ok(Some(_)) =
         deps.bot
             .store()
-            .finish_scheduled_run(run_id, ScheduledRunStatus::Failed, None, Some(&reason)),
-        Ok(Some(_))
-    ) {
+            .finish_scheduled_run(run_id, ScheduledRunStatus::Failed, None, Some(&reason))
+    {
         deps.bot.notify();
+        notify_result_tip(deps, run_id);
     }
+}
+
+/// One short line of the run's conclusion for the main-chat tip.
+fn tip_brief(text: &str, limit: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(&flat, limit)
+}
+
+/// What the main chat is shown when a Bot-owned scheduled run ends. It is a
+/// quiet notice appended to the chat document, never a user message and
+/// never a model turn; the full result stays on the run row.
+pub fn compose_result_tip(task: &ScheduledTask, run: &ScheduledTaskRun) -> String {
+    let at = nia_proto::local_time::local_display(run.finished_at.unwrap_or_else(Utc::now));
+    let (label, body) = match run.status {
+        ScheduledRunStatus::Ok => (
+            "已完成",
+            run.summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| tip_brief(text, 180))
+                .unwrap_or_else(|| "没有留下结果摘要，去定时任务页查看运行记录".into()),
+        ),
+        ScheduledRunStatus::Failed => (
+            "失败",
+            run.error
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| tip_brief(text, 180))
+                .unwrap_or_else(|| "没有记录失败原因".into()),
+        ),
+        ScheduledRunStatus::Cancelled => ("已取消", "本次运行被取消了".into()),
+        ScheduledRunStatus::Running => ("正在运行", String::new()),
+    };
+    format!(
+        "[定时任务回报] {}\n触发时间：{at}\n{label}：{body}",
+        task.name.trim()
+    )
+}
+
+/// Append a finished run's result to the Bot main chat as a quiet tip. Only
+/// Bot-owned tasks have a main chat to tell; form-made tasks just keep their
+/// run history. Idempotent per run (the notice id is the run id).
+pub fn notify_result_tip(deps: &BotDeps, run_id: &str) {
+    let run_id = run_id.to_owned();
+    let run_id = run_id.as_str();
+    let store = deps.bot.store();
+    let Ok(Some(run)) = store.scheduled_run(run_id) else {
+        return;
+    };
+    if run.status.is_running() || run.status == ScheduledRunStatus::Cancelled {
+        return;
+    }
+    let Ok(Some(task)) = store.scheduled_task(&run.task_id) else {
+        return;
+    };
+    let Some(bot_id) = task.bot_id.clone() else {
+        return;
+    };
+    let Ok(Some(bot)) = store.bot(&bot_id) else {
+        return;
+    };
+    let Some(home) = bot.home_chat_id.clone().filter(|id| !id.is_empty()) else {
+        return;
+    };
+    let text = compose_result_tip(&task, &run);
+    let message_id = format!("bot-scheduled-result-{run_id}");
+    let run_id = run_id.to_owned();
+    let deps = deps.clone();
+    tokio::spawn(async move {
+        if let Err(error) = deps
+            .doc_host
+            .append_bot_delivery_notice(&home, &message_id, &text)
+            .await
+        {
+            tracing::warn!(target: "nia::scheduled", run = %run_id, %error, "scheduled result tip not delivered");
+        }
+    });
 }
 
 /// Reattach watchers to runs that were still going when the engine stopped.

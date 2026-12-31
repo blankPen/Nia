@@ -499,6 +499,32 @@ ui.command {
 		route.open_session(id)
 	end,
 }
+-- Appends a scheduled-task result tip to the open Bot main chat, as the
+-- engine does when a scheduled run finishes.
+ui.command {
+	id = "bot_scheduled_result",
+	title = "Append a scheduled-task result tip to the Bot main chat",
+	run = function()
+		local id = "bot-home"
+		local rows = table.clone(TRANSCRIPTS[id] or {})
+		local tip = { id = "bot-scheduled-result", role = "assistant", text = "[定时任务回报] 依赖巡检\n触发时间：2026-12-30 09:00\n已完成：所有依赖均在最新稳定版。" }
+		for _, row in rows do
+			if row.id == tip.id then
+				return
+			end
+		end
+		table.insert(rows, tip)
+		TRANSCRIPTS[id] = rows
+		local current = table.clone(store.messages:peek() :: any)
+		for _, row in current do
+			if row.id == tip.id then
+				return
+			end
+		end
+		table.insert(current, tip)
+		store.messages:set(current)
+	end,
+}
 -- A failed frontdesk tool call (the quote check rejected it): the engine
 -- appended a visible error marker naming the action, the real reason and the
 -- next step, next to the Bot's own vague reply.
