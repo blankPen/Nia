@@ -6168,6 +6168,49 @@ impl RpcService for EngineRpc {
                 deps.bot.notify();
                 RpcReply::value(&serde_json::json!(ticket))
             }
+            methods::BOT_ASK_QUESTION => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                if let nia_rpc::Caller::Agent { chat } = nia_rpc::caller()
+                    && chat.as_deref()
+                        == deps
+                            .bot
+                            .store()
+                            .heartbeat_session_for_bot(&bot_id)
+                            .map_err(|error| RpcError::Failed(error.to_string()))?
+                            .as_deref()
+                {
+                    return Err(RpcError::Failed(
+                        "心跳巡检不能向用户提问：只汇总进展与建议，需要决定的事项写进建议里。".into(),
+                    ));
+                }
+                let bot = deps
+                    .bot
+                    .store()
+                    .bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                let chat_id = bot
+                    .home_chat_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(|| RpcError::Failed("这个 Bot 还没有主会话。".to_string()))?;
+                let question =
+                    crate::bot::question::from_tool_args(&params).map_err(RpcError::Failed)?;
+                let request_id = crate::new_id();
+                deps.doc_host
+                    .append_bot_question(&chat_id, &request_id, question.clone())
+                    .await
+                    .map_err(|error| RpcError::Failed(format!("无法把提问写入会话：{error}")))?;
+                RpcReply::value(&serde_json::json!({
+                    "shown": true,
+                    "requestId": request_id,
+                    "status": "waiting_for_user",
+                    "options": question.options,
+                    "note": "提问已显示在会话的问题浮层里。用户点选或键入后，回答会作为用户的新消息继续这个对话；不要自己替用户回答，也不要在用户回答前把问题当成已同意或重复提问。"
+                }))
+            }
             methods::HEARTBEAT_SUBMIT => {
                 let deps = self.bot_deps()?;
                 let bot_id = bot_str(&params, "botId")?;

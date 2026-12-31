@@ -68,6 +68,7 @@ pub const BOT_TASK_CANCEL: &str = "bot_task_cancel";
 pub const BOT_REQUEST_GET: &str = "bot_request_get";
 pub const BOT_REQUEST_PLAN: &str = "bot_request_plan";
 pub const BOT_REQUEST_MATERIALIZE: &str = "bot_request_materialize";
+pub const BOT_ASK_QUESTION: &str = "bot_ask_question";
 
 /// The minimal toolkit a Bot's home chat keeps. It only converses, splits
 /// work, dispatches, checks progress and reports; reading code, editing,
@@ -92,6 +93,7 @@ pub fn bot_home_tools() -> &'static [&'static str] {
         BOT_MEMORY_REMEMBER,
         BOT_RULE_REMEMBER,
         BOT_HEARTBEAT_SUBMIT,
+        BOT_ASK_QUESTION,
         "get_chat",
         "read_chat",
         QUERY_LOGS,
@@ -138,6 +140,7 @@ fn is_bot_tool(name: &str) -> bool {
             | BOT_TASK_LIST
             | BOT_TASK_GET
             | BOT_TASK_CANCEL
+            | BOT_ASK_QUESTION
     )
 }
 
@@ -368,6 +371,26 @@ fn bot_tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": { "taskId": { "type": "string", "description": "`bg-1`." } },
                 "required": ["taskId"]
+            }),
+        },
+        ToolDef {
+            name: BOT_ASK_QUESTION,
+            description: "Ask the person a question using the chat's existing question overlay: one question with 2–3 mutually exclusive options (single-select unless multiSelect; the person may also type their own answer). Use it only when a decision is genuinely the person's to make and the choices are clear (merge now or not, pick one implementation, choose between concrete answers). Answer directly, or act on clear existing authorization, instead of asking for the sake of a flow. Each option's text is the action it declares; a pick authorizes only that declared action, never anything beyond it (choosing merge does not authorize release). The tool has no answer field: it shows the question and returns waiting_for_user; the person's pick or typed reply arrives as their next message — never answer on their behalf or treat the question as approved.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "description": "The decision to put to the person, one clear sentence or short paragraph." },
+                    "header": { "type": "string", "description": "Optional short overlay title, e.g. `Merge?`." },
+                    "options": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 3,
+                        "items": { "type": "string", "description": "Short option text; the text also names what picking it declares (e.g. `Merge PR`)." }
+                    },
+                    "multiSelect": { "type": "boolean", "description": "Allow choosing several options (default false: single choice)." }
+                },
+                "required": ["question", "options"],
+                "additionalProperties": false
             }),
         },
     ]
@@ -1664,6 +1687,7 @@ impl Tools {
             BOT_TICKET_STEER => Box::pin(self.bot_ticket_steer(args)).await,
             BOT_TICKET_ANSWER => Box::pin(self.bot_ticket_answer(args)).await,
             BOT_HEARTBEAT_SUBMIT => self.bot_heartbeat_submit(args).await,
+            BOT_ASK_QUESTION => Box::pin(self.bot_ask_question(args)).await,
             BOT_TASK_START => Box::pin(self.bot_task_start(args)).await,
             BOT_TASK_LIST => self.bot_task_list(args).await,
             BOT_TASK_GET => self.bot_task_get(args).await,
@@ -1686,6 +1710,17 @@ impl Tools {
             }
         }
         self.bot_call(nia_rpc::methods::HEARTBEAT_SUBMIT, params).await
+    }
+
+    async fn bot_ask_question(&self, args: Value) -> anyhow::Result<Value> {
+        let bot_id = self.bot_id()?;
+        let mut params = json!({ "botId": bot_id });
+        for key in ["question", "header", "options", "multiSelect"] {
+            if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+                params[key] = value.clone();
+            }
+        }
+        self.bot_call(nia_rpc::methods::BOT_ASK_QUESTION, params).await
     }
 
     async fn bot_ticket_create(&self, args: Value) -> anyhow::Result<Value> {
@@ -2401,6 +2436,7 @@ impl Tools {
             | BOT_TICKET_ANSWER | BOT_HEARTBEAT_SUBMIT
             | BOT_TASK_START | BOT_TASK_LIST | BOT_TASK_GET | BOT_TASK_CANCEL
             | BOT_REQUEST_GET | BOT_REQUEST_PLAN | BOT_REQUEST_MATERIALIZE
+            | BOT_ASK_QUESTION
                 if self.is_bot() =>
             {
                 return Box::pin(self.bot_tool(name, args))

@@ -3843,6 +3843,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures",
+ "nia-proto",
  "reqwest",
  "serde",
  "serde_json",
