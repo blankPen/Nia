@@ -19,16 +19,16 @@
 | 飞书收到消息，但没有回复 | `channel.inbound` → `channel.routed` / `channel.route_failed` → `turn.*` / `tool.*` → `channel.reply` → `outbox.delivered` / `outbox.retry` / `outbox.parked` / `outbox.failed` |
 | 工单迟迟没有执行 | 搜工单 ID，再查 `dispatch.*`、`worker.*` 和 `lease.*`；查看工单和尝试标识，避免把重跑误认成同一次执行 |
 | 图片没生成或生成后不显示 | `image.requested` → `image.provider_*` / `image.cancelled` / `image.incomplete` → `image.import_*` → `image.published` |
-| 错误扫描与工单是否创建 | 搜 `feedback.detected`（发现新错误并生成报告）→ `feedback.ticket_created`（已建日志分析工单）；若工单创建失败会留下 `feedback.pending` 及原因，`feedback.scan_failed` 表示扫描状态读写失败 |
+| 错误报告是否送达 | 沿原错误的追踪 ID 查 `feedback.pending` → `feedback.report_started` → `feedback.submitted`（未提交时留下 `feedback.pending` 及原因） |
 
 ## 自动反馈
 
-自动反馈默认关闭，开启后由后台定时任务按可配置的低频间隔（默认 6 小时，`FeedbackSettings.scanIntervalSecs` 可调，范围 1 秒至 7 天）增量扫描本机活动日志 `logs/activity/activity-*.jsonl`。扫描状态保存在 `logs/feedback-scan-state.json`：每个日志文件的已读字节游标、已处理错误签名（带去重计数与对应工单 ID）、上次/下次扫描时间。只上报 App 应用自身的错误（引擎 panic、RPC 失败、队列/派发/调度/租约/心跳/渠道/图片导入等引擎侧失败及 5xx 上游失败）。用户会话里的工具调用、智能体回合失败（`tool.call`、`tool.result`、`turn.error`、`turn.failed`）和图片生成失败属于会话输出，仍只记在本机活动日志里，不会进入待上报列表，也不会上报到 GitHub。
+自动反馈默认关闭，只上报 App 应用自身的错误（引擎 panic、RPC 失败、队列/派发/调度/租约/心跳/渠道/图片导入等引擎侧失败）。用户会话里的工具调用、智能体回合失败（`tool.call`、`tool.result`、`turn.error`、`turn.failed`）和图片生成失败属于会话输出，仍只记在本机活动日志里，不会进入待上报列表，也不会上报到 GitHub。
 
-扫描发现未处理的新错误时，先把脱敏报告写入 `logs/feedback-pending.jsonl`，再由 Bot 系统创建一张「日志分析」工单（不是直接调用 GitHub）：扫描器只负责分析日志、去重并建单，重复的错误签名不会反复建单；工单由可用的 Bot 在其绑定的项目里执行，读取内置 `feedback` skill，分析错误原因后用本机 `gh` CLI 的 issue 命令（`gh issue list` / `view` / `create` / `label list`）查重并创建或复用 GitHub Issue。`NIA_FEEDBACK_REPO` 可指定目标仓库（默认 `blankPen/Nia`），`NIA_FEEDBACK_GH` 可指定 `gh` 可执行文件；禁止 curl、wget、`gh api`、脚本或直接调用 GitHub REST/GraphQL API/Webhook，也不读取或写入 GitHub token。
+开启后，后台定时任务按可配置的低频间隔（默认 30 分钟；设置项 `scanIntervalSecs` 或 `NIA_FEEDBACK_SCAN_INTERVAL_SECS` 可覆盖，范围 1 秒至 7 天）增量扫描活动日志，把新错误保存到本机待上报列表并去重，随后在后台直接调用可用的智能体，在 `scratch/feedback-<报告 ID>` 目录里加载内置 `feedback` skill 提交报告。这是一次独立的后台运行，不创建 Nia 会话，因此不会出现在会话列表里。该 skill 只使用本机 `gh` CLI 的 issue 命令（`gh issue list` / `view` / `create` / `label list`）查重并提交 GitHub Issue；Nia 不直接调用 GitHub REST/GraphQL API、不向任何上报地址发送 HTTP 请求，也不读取或写入 GitHub token。`NIA_FEEDBACK_REPO` 可指定目标仓库（默认 `blankPen/Nia`），`NIA_FEEDBACK_GH` 可指定 `gh` 可执行文件。
 
-每份报告整理成可读的 Issue：标题是「摘要 + 错误首行 + 状态码」，正文包含错误摘要、脱敏后的错误信息（含 panic 位置与堆栈）、按顺序排列的诊断步骤、运行环境，以及用于查重的错误指纹 `nia-fp-<hash>`。外发只包含这些诊断字段；消息原文、提示词、命令、工具输出、图片数据、路径、凭据及会话标识都不会被写入 GitHub Issue。旧版待上报文件中不符合这一格式的记录不会被新版本读取或重发。
+每份报告整理成可读的 Issue：标题是「摘要 + 错误首行 + 状态码」，正文包含错误摘要、脱敏后的错误信息（含 panic 位置与堆栈）、按顺序排列的诊断步骤、运行环境，以及用于查重的错误指纹 `nia-fp-<hash>`。外发只包含这些诊断字段；消息原文、提示词、命令、工具输出、图片数据、路径、凭据及会话标识都不会被写入 GitHub Issue。待上报和已提交状态仍可在本机沿原链路查看。旧版待上报文件中不符合这一格式的记录不会被新版本读取或重发。
 
-没有可用 Bot 或项目、建单失败时，报告仍保留在待上报列表（记录失败原因），下一次扫描或点击日志页面的「立即重试提交」会再次尝试。反馈子系统自身产生的日志（`category: feedback` 及反馈 skill 会话）不会再次触发扫描；成功建单后记录 `feedback.ticket_created` 并把对应签名标记为已处理。
+找不到本机 `gh`、没有可用智能体、后台运行失败、超时或引擎关闭时，报告仍保留在待上报列表，可在日志页面点击「立即重试提交」。后台运行自身产生的错误不会再次触发反馈。成功提交后记录 `feedback.submitted` 并保存 Issue 链接。
 
-用户也可以主动在会话里发送 `/feedback [说明]`：引擎把这条消息改写成调用内置 `feedback` skill 的提示词，读取本机活动日志并结合用户描述定位错误，再按同样规则脱敏、查重并提交 GitHub Issue。成功时回复 Issue 完整链接；失败时说明原因，不会伪造链接。
+用户也可以在会话里发送 `/feedback <说明>`：引擎结合用户描述匹配最近 24 小时的活动日志生成一份手动报告并交给同一个后台智能体分析；即使自动反馈开关关闭也会处理，且只支持本地会话。

@@ -5,10 +5,8 @@
 //! The plain tracing log (`nia-engine.log`) stays what it was: developer
 //! diagnostics. This log is the user-facing record: readable in the engine's
 //! local HTML viewer (`log_viewer.rs`), queryable by AI through the
-//! `query_logs` MCP tool / RPC, and the source that `feedback.rs` scans on a
-//! configurable background interval to turn new App errors into scrubbed
-//! diagnostic reports and Bot log-analysis tickets. Users can also invoke the
-//! built-in `feedback` skill directly with `/feedback`.
+//! `query_logs` MCP tool / RPC, and the source of the scrubbed diagnostic
+//! reports that `feedback.rs` hands to a background agent run (no Nia chat).
 //! Conversation-level events (tool calls, agent turns, image generation) stay
 //! in this local log only and are never turned into feedback reports.
 //!
@@ -371,6 +369,13 @@ impl Event {
             data: self.data.clone(),
             report: false,
         };
+        let upstream_failure = self.ok == Some(false)
+            && self
+                .code
+                .as_deref()
+                .and_then(|code| code.parse::<u16>().ok())
+                .is_some_and(|code| (500..600).contains(&code));
+        let reportable = self.report || self.level == "error" || upstream_failure;
         {
             let mut state = lock(&logger.state);
             state.seq += 1;
@@ -396,9 +401,9 @@ impl Event {
             }
             recent.push_back(stored.clone());
         }
-        // Error feedback is NOT triggered here: the background scanner in
-        // `feedback.rs` reads this log incrementally on its own schedule.
-        let _ = &stored.report;
+        // Reporting is not done here: the feedback controller scans this log
+        // on its own timer (and `/feedback` reads it on demand).
+        let _ = reportable;
         Some(stored)
     }
 }

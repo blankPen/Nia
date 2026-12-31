@@ -3,7 +3,7 @@
 
 /// 纠偏提示。只在模型第一次空承诺时追加一次。
 pub const CORRECTION_PROMPT: &str = "[系统纠偏] 你刚才的回复表示已经创建 Issue 或开始处理任务，但这一轮没有调用任何工具。\
-如果用户确实要求执行，请现在调用 bot_ticket_create 新建 Issue（request 逐字引用用户原话）；\
+如果用户确实要求执行，请现在调用 bot_ticket_create 新建 Issue（把理解到的需求写进 title/brief/doneMeans，request 可选）；\
 如果只需要回答问题，请直接说明，不要编造 Issue 编号或进度。";
 
 const PROMISE_PHRASES: &[&str] = &[

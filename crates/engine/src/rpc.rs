@@ -3825,7 +3825,10 @@ impl RpcService for EngineRpc {
         // this device's own diagnostics, answered here and never forwarded.
         if matches!(
             method,
-            methods::GET_LOG_VIEWER_URL | methods::GET_FEEDBACK_SETTINGS | methods::SET_FEEDBACK_SETTINGS
+            methods::GET_LOG_VIEWER_URL
+                | methods::GET_FEEDBACK_SETTINGS
+                | methods::SET_FEEDBACK_SETTINGS
+                | methods::REPORT_FEEDBACK
         ) && !matches!(nia_rpc::caller(), nia_rpc::Caller::Local)
         {
             return Err(RpcError::Failed("Diagnostics settings require a local client".into()));
@@ -3886,6 +3889,24 @@ impl RpcService for EngineRpc {
                     crate::feedback::notify_runtime(self.repos.data_dir());
                 }
                 return RpcReply::value(&crate::feedback::status(self.repos.data_dir()));
+            }
+            methods::REPORT_FEEDBACK => {
+                let message = params
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let chat_id = params
+                    .get("chatId")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                let dir = self.repos.data_dir().to_path_buf();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    crate::feedback::submit_manual(&dir, &message, chat_id.as_deref())
+                })
+                .await
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+                return RpcReply::value(&outcome);
             }
             _ => {}
         }
@@ -5694,8 +5715,32 @@ impl RpcService for EngineRpc {
                 };
                 let home_turn =
                     if let nia_rpc::Caller::Agent { chat: Some(chat) } = nia_rpc::caller() {
-                        let request = bot_str(&params, "request")?;
-                        let turn = self.verified_turn(&chat, &request)?;
+                        // Only the actual user turn may authorize opening a
+                        // ticket. Its `request` is an optional locator or the
+                        // Bot's restatement: it is not checked against the
+                        // turn's words, so short follow-ups and paraphrases
+                        // both work; the ticket records provenance itself.
+                        let turn = self.sessions.bot_turn(&chat).ok_or_else(|| {
+                            RpcError::Failed(
+                                "本轮没有用户原话。自动通知和历史消息不能授权操作，请等待用户明确指派。".into(),
+                            )
+                        })?;
+                        let requested = params
+                            .get("request")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|request| !request.is_empty());
+                        let quote = requested
+                            .unwrap_or_else(|| turn.words.trim())
+                            .to_string();
+                        let request_text = requested
+                            .map(|request| crate::doc_host::carry_turn_attachments(request, &turn.words))
+                            .unwrap_or_else(|| turn.words.clone());
+                        let request_id = store
+                            .request_for_message(&chat, &turn.message_id)
+                            .ok()
+                            .flatten()
+                            .map(|request| request.id);
                         // A retry of the same quote and ask owes the original
                         // receipt even when the repo went away or the model
                         // supplied a different project. Another quote or
@@ -5710,7 +5755,7 @@ impl RpcService for EngineRpc {
                                 &bot.id,
                                 &turn.source,
                                 &turn.message_id,
-                                &request,
+                                &quote,
                                 &intent,
                             )
                             .map_err(|error| RpcError::Failed(error.to_string()))?
@@ -5720,7 +5765,7 @@ impl RpcService for EngineRpc {
                             reply["reused"] = true.into();
                             return RpcReply::value(&reply);
                         }
-                        Some((chat, turn, request))
+                        Some((chat, turn, quote, request_text, request_id))
                     } else {
                         None
                     };
@@ -5784,7 +5829,7 @@ impl RpcService for EngineRpc {
                         .map(str::to_owned),
                     completion_policy,
                 };
-                let receipt = if let Some((chat, turn, quote)) = home_turn {
+                let receipt = if let Some((chat, turn, quote, request_text, request_id)) = home_turn {
                     // The branch check yielded. A new message, cancellation
                     // or Done while it ran invalidates this authorization.
                     if !deps
@@ -5803,7 +5848,7 @@ impl RpcService for EngineRpc {
                     );
                     let params = crate::bot::service::CreateTicketParams {
                         title: new.title,
-                        request: turn.words.clone(),
+                        request: request_text,
                         quote: Some(quote),
                         branch_slug: new.branch_slug,
                         brief: new.brief,
@@ -5813,6 +5858,7 @@ impl RpcService for EngineRpc {
                         completion_policy: new.completion_policy,
                         requester: "home".into(),
                         event_id: None,
+                        request_id,
                     };
                     let receipt = crate::bot::service::create_ticket(&deps, &bot, &actor, params)
                         .map_err(RpcError::Failed)?;
@@ -5839,6 +5885,7 @@ impl RpcService for EngineRpc {
                         completion_policy: new.completion_policy,
                         requester: new.requester.unwrap_or_else(|| "owner".into()),
                         event_id: Some(event_id),
+                        request_id: None,
                     };
                     crate::bot::service::create_ticket(&deps, &bot, &actor, params)
                         .map_err(RpcError::Failed)?
@@ -6152,6 +6199,49 @@ impl RpcService for EngineRpc {
                 }
                 deps.bot.notify();
                 RpcReply::value(&serde_json::json!(ticket))
+            }
+            methods::BOT_ASK_QUESTION => {
+                let deps = self.bot_deps()?;
+                let bot_id = bot_str(&params, "botId")?;
+                self.bot_scope(&bot_id)?;
+                if let nia_rpc::Caller::Agent { chat } = nia_rpc::caller()
+                    && chat.as_deref()
+                        == deps
+                            .bot
+                            .store()
+                            .heartbeat_session_for_bot(&bot_id)
+                            .map_err(|error| RpcError::Failed(error.to_string()))?
+                            .as_deref()
+                {
+                    return Err(RpcError::Failed(
+                        "心跳巡检不能向用户提问：只汇总进展与建议，需要决定的事项写进建议里。".into(),
+                    ));
+                }
+                let bot = deps
+                    .bot
+                    .store()
+                    .bot(&bot_id)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+                let chat_id = bot
+                    .home_chat_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(|| RpcError::Failed("这个 Bot 还没有主会话。".to_string()))?;
+                let question =
+                    crate::bot::question::from_tool_args(&params).map_err(RpcError::Failed)?;
+                let request_id = crate::new_id();
+                deps.doc_host
+                    .append_bot_question(&chat_id, &request_id, question.clone())
+                    .await
+                    .map_err(|error| RpcError::Failed(format!("无法把提问写入会话：{error}")))?;
+                RpcReply::value(&serde_json::json!({
+                    "shown": true,
+                    "requestId": request_id,
+                    "status": "waiting_for_user",
+                    "options": question.options,
+                    "note": "提问已显示在会话的问题浮层里。用户点选或键入后，回答会作为用户的新消息继续这个对话；不要自己替用户回答，也不要在用户回答前把问题当成已同意或重复提问。"
+                }))
             }
             methods::HEARTBEAT_SUBMIT => {
                 let deps = self.bot_deps()?;
@@ -7151,73 +7241,6 @@ impl RpcService for EngineRpc {
                 }
                 deps.bot.notify();
                 RpcReply::value(&serde_json::json!(ticket))
-            }
-            methods::GET_OUTCOME_GRANT => {
-                let deps = self.bot_deps()?;
-                let bot_id = bot_str(&params, "botId")?;
-                self.bot_scope(&bot_id)?;
-                let space_id = bot_str(&params, "spaceId")?;
-                let grant = deps.bot.store().outcome_grant(&bot_id, &space_id)
-                    .map_err(|error| RpcError::Failed(error.to_string()))?;
-                RpcReply::value(&serde_json::json!(grant))
-            }
-            methods::SET_OUTCOME_GRANT => {
-                if !nia_rpc::caller().is_local() {
-                    return Err(RpcError::Failed("automation grants are a local owner decision".into()));
-                }
-                let deps = self.bot_deps()?;
-                let bot_id = bot_str(&params, "botId")?;
-                let space_id = bot_str(&params, "spaceId")?;
-                let mode = match params.get("mode").and_then(serde_json::Value::as_str) {
-                    Some("observe") => nia_proto::bot::OutcomeAutomation::Observe,
-                    Some("repair-conflicts") => nia_proto::bot::OutcomeAutomation::RepairConflicts,
-                    Some("repair-checks") => nia_proto::bot::OutcomeAutomation::RepairChecks,
-                    Some("repair-blockers") => nia_proto::bot::OutcomeAutomation::RepairBlockers,
-                    _ => return Err(RpcError::Failed("unknown automation grant mode".into())),
-                };
-                let expiry = match params.get("expiresAt").filter(|value| !value.is_null()) {
-                    Some(value) if value.is_i64() => Some(chrono::DateTime::from_timestamp(
-                        value.as_i64().unwrap_or_default(), 0,
-                    ).ok_or_else(|| RpcError::BadParams("invalid grant expiry".into()))?),
-                    Some(value) => Some(serde_json::from_value(value.clone())
-                        .map_err(|_| RpcError::BadParams("invalid grant expiry".into()))?),
-                    None => None,
-                };
-                let (repository, base_branch) = if mode == nia_proto::bot::OutcomeAutomation::Observe {
-                    (String::new(), String::new())
-                } else {
-                    let bot = deps.bot.store().bot(&bot_id)
-                        .map_err(|error| RpcError::Failed(error.to_string()))?
-                        .ok_or_else(|| RpcError::Failed("unknown Bot".into()))?;
-                    let project = bot.projects.iter().find(|project| project.space_id == space_id)
-                        .ok_or_else(|| RpcError::Failed("grant requires an explicitly bound project".into()))?;
-                    let space = deps.workspace.space(&space_id)
-                        .map_err(|error| RpcError::Failed(error.to_string()))?
-                        .filter(|space| space.device_id == deps.workspace.device_id())
-                        .ok_or_else(|| RpcError::Failed("the project is not hosted on this device".into()))?;
-                    let resolver = crate::source_control::ChangeRequestResolver::new();
-                    let repository = resolver.repository_for_checkout(std::path::Path::new(&space.path)).await
-                        .ok_or_else(|| RpcError::Failed("the project has no scoped GitHub remote".into()))?;
-                    if params.get("repository").and_then(serde_json::Value::as_str)
-                        .is_some_and(|expected| !expected.eq_ignore_ascii_case(&repository))
-                        || params.get("baseBranch").and_then(serde_json::Value::as_str)
-                            .is_some_and(|expected| expected != project.base_branch)
-                    {
-                        return Err(RpcError::Failed("repository or target branch changed; refresh before granting".into()));
-                    }
-                    (repository, project.base_branch.clone())
-                };
-                let grant = deps.bot.store().set_outcome_grant(
-                    params.get("expectedRevision").and_then(serde_json::Value::as_u64).unwrap_or(0),
-                    &nia_proto::bot::OutcomeGrant {
-                        bot_id, space_id, repository, base_branch,
-                        mode,
-                        revision: 0,
-                        expires_at: expiry,
-                    },
-                ).map_err(|error| RpcError::Failed(error.to_string()))?;
-                deps.bot.notify();
-                RpcReply::value(&serde_json::json!(grant))
             }
             methods::CONTROL_OUTCOME => {
                 let deps = self.bot_deps()?;

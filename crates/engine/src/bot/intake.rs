@@ -2,7 +2,7 @@
 
 use nia_bot::intake::{Incoming, Item, Origin, Proposal, Request, words_fingerprint};
 use nia_proto::Bot;
-use nia_proto::bot::{CheckoutMode, OutcomeAutomation, OutcomeGrant, Ticket};
+use nia_proto::bot::Ticket;
 
 use super::BotDeps;
 
@@ -23,7 +23,6 @@ pub(crate) fn feishu_incoming(
         text_fingerprint: words_fingerprint(&event.text),
         text: event.text.clone(),
         attachments: event.attachments.iter().map(|attachment| attachment.id.clone()).collect(),
-        grant_revisions: grant_revisions(deps.bot.store(), bot, &projects),
         projects,
         worker,
     }
@@ -45,29 +44,6 @@ pub(crate) fn scope(
     super::frontdesk::project_pool(bot, &local, workspace.device_id(), &excluded.into_iter().collect())
 }
 
-pub(crate) fn active_grant(
-    store: &nia_bot::BotStore,
-    bot: &Bot,
-    project: &nia_bot::ProjectBinding,
-) -> Option<OutcomeGrant> {
-    store.outcome_grant(&bot.id, &project.space_id).ok().flatten().filter(|grant| {
-        grant.base_branch == project.base_branch
-            && grant.mode != OutcomeAutomation::Observe
-            && grant.expires_at.is_some_and(|until| until > chrono::Utc::now())
-            && project.checkout == CheckoutMode::Worktree
-    })
-}
-
-pub(crate) fn grant_revisions(
-    store: &nia_bot::BotStore,
-    bot: &Bot,
-    projects: &[nia_bot::ProjectBinding],
-) -> std::collections::BTreeMap<String, u64> {
-    projects.iter().filter_map(|project| {
-        active_grant(store, bot, project).map(|grant| (project.space_id.clone(), grant.revision))
-    }).collect()
-}
-
 pub(crate) fn desktop_incoming(
     bot: &Bot,
     store: &nia_bot::BotStore,
@@ -86,7 +62,6 @@ pub(crate) fn desktop_incoming(
         text_fingerprint: words_fingerprint(words),
         text: words.to_owned(),
         attachments: attachments.to_vec(),
-        grant_revisions: grant_revisions(store, bot, &projects),
         projects,
         worker: None,
     }
@@ -164,7 +139,9 @@ pub(crate) fn plan(
     if request.plan_rev == 0 {
         let (_, words) = original(deps, &request)?;
         for proposal in proposals {
-            validate_access(deps, bot, &request, &proposal.project)?;
+            let project = nia_bot::intake::resolve_project(&request.incoming.projects, &proposal.project)
+                .ok_or_else(|| "project is outside the request's scope".to_string())?;
+            validate_access(deps, bot, &request, &project.space_id)?;
         }
         deps.bot.store().submit_request_plan(&request.id, &words, proposals).map_err(failed)?;
     }

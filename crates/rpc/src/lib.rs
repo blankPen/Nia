@@ -227,6 +227,13 @@ pub mod methods {
     /// suggestions}`. Records a heartbeat turn's structured result (only a
     /// Bot's own agent or the person may call it).
     pub const HEARTBEAT_SUBMIT: &str = "HeartbeatSubmit";
+    /// `{botId, question, options, multiSelect?, header?}` →
+    /// `{shown, requestId, status, options, note}`. Writes an open input part
+    /// into the Bot's home chat so the existing question overlay shows it;
+    /// the person's pick arrives as `RespondInput` and is delivered as the
+    /// next user turn. Only the Bot's own main-session agent may call it.
+    /// There is no answer field: only the person's answer answers it.
+    pub const BOT_ASK_QUESTION: &str = "BotAskQuestion";
     /// `{botId}` → `{queued}`. Runs one heartbeat now, bypassing interval,
     /// quiet hours and fingerprint (still recorded in history and budgets).
     pub const TRIGGER_BOT_HEARTBEAT: &str = "TriggerBotHeartbeat";
@@ -235,12 +242,6 @@ pub mod methods {
     /// states and are refused). A live worker is interrupted; `todo` is
     /// queued for dispatch again. Caller must not be an Agent.
     pub const SET_TICKET_STATUS: &str = "SetTicketStatus";
-    /// `{botId, spaceId}` → current bounded automation grant (never an authority by itself).
-    pub const GET_OUTCOME_GRANT: &str = "GetOutcomeGrant";
-    /// Owner-only. `{botId, spaceId, expectedRevision, mode, repository,
-    /// baseBranch, expiresAt}`. Observe withdraws every write capability;
-    /// writes need an exact repository, bound worktree project and future expiry.
-    pub const SET_OUTCOME_GRANT: &str = "SetOutcomeGrant";
     /// `{ticketId, goalRevision, controlRevision, command}`. A person may pause,
     /// resume, cancel, reopen or amend a goal; revision conflicts refuse.
     pub const CONTROL_OUTCOME: &str = "ControlOutcome";
@@ -861,6 +862,9 @@ pub mod methods {
     pub const GET_FEEDBACK_SETTINGS: &str = "GetFeedbackSettings";
     /// `{enabled}` → `FeedbackStatus`: turn "反馈错误日志" on or off.
     pub const SET_FEEDBACK_SETTINGS: &str = "SetFeedbackSettings";
+    /// `{message, chatId?}` → `ManualReportOutcome`: a user's active
+    /// `/feedback` report; queues a background analysis run with recent logs.
+    pub const REPORT_FEEDBACK: &str = "ReportFeedback";
 }
 
 /// Methods answered only over this device's own local IPC, never to a peer
@@ -888,6 +892,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::GET_LOG_VIEWER_URL
             | methods::GET_FEEDBACK_SETTINGS
             | methods::SET_FEEDBACK_SETTINGS
+            | methods::REPORT_FEEDBACK
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // The worktree cleanup deletes folders on THIS device's disk: a
@@ -1129,6 +1134,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_BOT_SKILLS
             | methods::PROPOSE_BOT_SKILL
             | methods::HEARTBEAT_SUBMIT
+            | methods::BOT_ASK_QUESTION
             // Reading the activity log for troubleshooting (read-only).
             | methods::QUERY_ACTIVITY_LOGS
     )

@@ -12,6 +12,7 @@ local pending = ui.state("bot_outcome_pending", true)
 local remote = ui.state("bot_outcome_remote", false)
 local manual = ui.state("bot_outcome_manual", false)
 local manual_fail = ui.state("bot_outcome_manual_fail", false)
+local pr_state = ui.state("bot_outcome_pr_state", "open")
 local ticket = {
 	id = "NIA-12",
 	title = "Repair PR #42",
@@ -22,6 +23,7 @@ local ticket = {
 	completionPolicy = "verified-pull-request",
 	archived = false,
 	doneMeans = "PR #42 passes its existing CI checks.",
+	pullRequest = "https://github.com/acme/nia/pull/42",
 }
 
 bots.is_remote_ticket = function(): boolean return remote:get() end
@@ -31,7 +33,19 @@ bots.call = function(method: string, params: any): any
 		after = function(_self: any, ok: (any) -> (), fail: ((any) -> ())?)
 			if method == "GetTicket" then
 				ok({
-					ticket = ticket,
+					ticket = {
+						id = ticket.id,
+						title = ticket.title,
+						status = ticket.status,
+						goalRevision = ticket.goalRevision,
+						controlRevision = ticket.controlRevision,
+						resultRevision = ticket.resultRevision,
+						completionPolicy = ticket.completionPolicy,
+						archived = ticket.archived,
+						doneMeans = ticket.doneMeans,
+						pullRequest = ticket.pullRequest,
+						pullRequestState = pr_state:get(),
+					},
 					view = { outcome = { kind = "paused" } },
 					outcomeDisplay = {
 						statusKey = "bots.outcome.paused",

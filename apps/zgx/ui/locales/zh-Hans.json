@@ -740,8 +740,7 @@
       "send_hint": "{key} 发送",
       "submit": "发送",
       "sending": "发送中…",
-      "failed": "未发送"
-,
+      "failed": "未发送",
       "mark": "标记",
       "mark_hint": "针对所选内容写评论",
       "send_failed": "标记未发送"
@@ -1278,8 +1277,8 @@
         },
         "feedback": {
           "label": "自动反馈错误日志",
-          "on": "App 自身出错时在后台调用 feedback skill，用本机 gh CLI 提交 GitHub Issue，不会创建会话；会话里的工具调用失败不上报。",
-          "off": "关闭时错误只保留在本机日志中。",
+          "on": "后台每隔一段时间扫描一次活动日志；发现新的 App 错误时自动新开分析工单，在后台调用 feedback skill 分析原因并用本机 gh CLI 提交 GitHub Issue，不会创建会话；会话里的工具调用失败不上报。也可以在对话里发送 /feedback 描述问题主动上报。",
+          "off": "关闭时不再定时扫描日志、也不自动上报；仍可在对话里用 /feedback 主动上报。",
           "not_configured": "未找到本机 gh CLI：错误会保存在待上报列表，安装并运行 gh auth login 后可重试。",
           "terms": "反馈 上报 错误 报告 github issue bug report feedback error"
         }
@@ -3074,7 +3073,8 @@
       "rename": "Nia：重命名此对话",
       "stop": "Nia：停止当前运行",
       "btw": "Nia：带着当前对话的上下文问个侧面问题",
-      "side": "Nia：问个侧面问题（/btw 的别名）"
+      "side": "Nia：问个侧面问题（/btw 的别名）",
+      "feedback": "Nia：带上最近日志反馈问题（/feedback 描述）"
     },
     "find": {
       "no_results": "无结果",
@@ -3148,6 +3148,12 @@
       "didnt_remove": "无法移除这条消息",
       "btw_needs_prompt": "在 /btw 或 /side 之后输入你的问题。",
       "btw_needs_chat": "先打开一个对话，才能使用 /btw。",
+      "feedback_needs_prompt": "在 /feedback 之后描述遇到的问题，Nia 会结合最近日志分析并提交 GitHub Issue。",
+      "feedback_queued": "已发起反馈：后台会结合最近日志分析原因并提交 GitHub Issue。",
+      "feedback_failed": "反馈发起失败，请稍后重试。",
+      "feedback_no_logs": "最近 24 小时没有找到本机日志，无法生成反馈报告；复现问题后再发送 /feedback。",
+      "feedback_no_gh": "未找到本机 gh CLI：请先安装 GitHub CLI 并运行 gh auth login，再使用 /feedback。",
+      "feedback_no_repo": "没有可用的反馈仓库：请检查 NIA_FEEDBACK_REPO 是否配置为 owner/repo 格式。",
       "starting": "正在开始对话…",
       "didnt_start": "对话未能开始",
       "attach_files": "附加文件",
@@ -4592,13 +4598,6 @@
       "report_merge_window_hint": "同一 Issue 在窗口内的重复事件只发一次。",
       "report_policy": "事件上报策略",
       "report_policy_hint": "哪些 Issue 事件会唤醒前台模型，以及重复事件如何合并。",
-      "outcome_grant": "结果自动化授权",
-      "outcome_grant_hint": "允许这个项目核验结果，并可按选择修复普通阻塞。每次有效期一小时。",
-      "outcome_grant_saved": "结果自动化授权已更新",
-      "outcome_grant_failed": "结果自动化授权更新失败",
-      "outcome_mode_observe": "只观察",
-      "outcome_mode_repair-conflicts": "修复冲突",
-      "outcome_mode_repair-checks": "修复失败的检查",
       "report_silent_progress": "静默进度",
       "report_silent_progress_hint": "开工与普通进度只更新任务板，不唤醒前台模型。",
       "report_wake_done": "完成时唤醒",
@@ -4609,7 +4608,10 @@
       "report_wake_waiting_hint": "Issue 等待用户决策时触发一次事件回合。",
       "report_policy_open": "上报策略",
       "memory_last_used": "上次召回 {at} · {reason}",
-      "memory_last_used_plain": "上次召回 {at}"
+      "memory_last_used_plain": "上次召回 {at}",
+      "group_merge": "交付",
+      "auto_merge_pr": "允许自动合并 PR",
+      "auto_merge_pr_hint": "开启后，PR 有冲突会自动派 worker 解决；可合并前先由 LLM 判断风险，无风险才自动合并，有风险会先告知你。"
     },
     "tickets_row": "Issues",
     "tasks": {

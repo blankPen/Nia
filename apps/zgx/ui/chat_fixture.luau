@@ -779,6 +779,8 @@ stub.deny = function(id: string, request: string)
 end
 stub.answer = function(id: string, request: string, answer: any)
 	note(`answer:{id}:{request}:{table.concat(answer.values or {}, "+")}`)
+	-- (The host resolves the input part, so the overlay closes.)
+	publish(id, { ask = ui.null })
 end
 -- A queued message sent on (steered in): noted; `steer_fails` makes the
 -- next one not go.
@@ -1461,6 +1463,57 @@ ui.command {
 						options = {
 							{ value = "unit", label = "Unit tests", detail = "The fast ones." },
 							{ value = "lint", label = "Lint", detail = "Formatting and warnings." },
+						},
+					},
+				},
+			})
+		end
+	end,
+}
+-- A question from the Bot in its own main chat: the Bot's `bot_ask_question`
+-- travels as the session's existing MessagePart::Input, so the same
+-- composer overlay renders it (no Bot-specific card).
+ui.command {
+	id = "bot_ask_question",
+	title = "The Bot asks a question in its main chat",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "bot-q1",
+					kind = "question",
+					question = {
+						header = "合并确认",
+						text = "PR #231 检查全过，要合并吗？",
+						options = {
+							{ value = "合并 PR", label = "合并 PR" },
+							{ value = "先不合并", label = "先不合并" },
+						},
+					},
+				},
+			})
+		end
+	end,
+}
+
+-- A Bot question where several options may be chosen (multiSelect = true).
+ui.command {
+	id = "bot_ask_question_multi",
+	title = "The Bot asks a multiple-choice question in its main chat",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "bot-q2",
+					kind = "question",
+					question = {
+						header = "发布范围",
+						text = "这次发布要带哪些改动？",
+						multi = true,
+						options = {
+							{ value = "合并 PR", label = "合并 PR" },
+							{ value = "更新文档", label = "更新文档" },
+							{ value = "先不合并", label = "先不合并" },
 						},
 					},
 				},

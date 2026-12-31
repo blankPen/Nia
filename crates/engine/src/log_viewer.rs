@@ -250,14 +250,8 @@ async fn serve(
                     )
                     .await;
                 };
-                let scan_interval_secs = value
-                    .get("scanIntervalSecs")
-                    .and_then(Value::as_u64);
-                match crate::feedback::update_settings(
-                    data_dir,
-                    Some(enabled),
-                    scan_interval_secs,
-                ) {
+                let scan_interval_secs = value.get("scanIntervalSecs").and_then(Value::as_u64);
+                match crate::feedback::update_settings(data_dir, Some(enabled), scan_interval_secs) {
                     Ok(settings) => {
                         activity::info(
                             "user",

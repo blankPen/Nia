@@ -740,8 +740,7 @@
       "send_hint": "{key} to send",
       "submit": "Send",
       "sending": "Sending…",
-      "failed": "Not sent"
-,
+      "failed": "Not sent",
       "mark": "Mark",
       "mark_hint": "Comment on the selected text",
       "send_failed": "Mark not sent"
@@ -1278,8 +1277,8 @@
         },
         "feedback": {
           "label": "Automatically report error logs",
-          "on": "On an App error, Nia runs the feedback skill in the background to submit a scrubbed report with your local gh CLI. No chat is created; failed tool calls inside a chat are not reported.",
-          "off": "When off, errors stay in the local log only.",
+          "on": "A background task scans the activity log on a timer; for each new App error it opens an analysis ticket and runs the feedback skill to analyze the cause and submit a GitHub Issue with your local gh CLI. No chat is created; failed tool calls inside a chat are not reported. You can also send /feedback with a description to report a problem yourself.",
+          "off": "When off, logs are not scanned and nothing is reported automatically; /feedback still works in a chat.",
           "not_configured": "Local gh CLI not found: errors are saved to the pending list. Install gh and run gh auth login, then retry.",
           "terms": "feedback report error github issue bug report"
         }
@@ -3074,7 +3073,8 @@
       "rename": "Nia: rename this conversation",
       "stop": "Nia: stop the active run",
       "btw": "Nia: ask a side question with this chat's context",
-      "side": "Nia: ask a side question (/btw's alias)"
+      "side": "Nia: ask a side question (/btw's alias)",
+      "feedback": "Nia: report a problem with recent logs (/feedback <description>)"
     },
     "find": {
       "no_results": "No results",
@@ -3148,6 +3148,12 @@
       "didnt_remove": "Couldn't remove that message",
       "btw_needs_prompt": "Type a question after /btw or /side.",
       "btw_needs_chat": "Open a conversation before using /btw.",
+      "feedback_needs_prompt": "Describe the problem after /feedback; Nia will analyze it with recent logs and open a GitHub Issue.",
+      "feedback_queued": "Feedback queued: a background run will analyze recent logs and open a GitHub Issue.",
+      "feedback_failed": "Could not send feedback. Try again later.",
+      "feedback_no_logs": "No local logs were found in the last 24 hours, so a report cannot be built; reproduce the problem and send /feedback again.",
+      "feedback_no_gh": "No local gh CLI found: install GitHub CLI and run gh auth login before using /feedback.",
+      "feedback_no_repo": "No feedback repository is configured: check NIA_FEEDBACK_REPO is in owner/repo format.",
       "starting": "Starting the chat…",
       "didnt_start": "The chat didn't start",
       "attach_files": "Attach files",
@@ -4592,13 +4598,6 @@
       "report_merge_window_hint": "Duplicate events for the same issue inside this window are sent once.",
       "report_policy": "Report policy",
       "report_policy_hint": "Which issue events wake the frontdesk model, and how duplicates merge.",
-      "outcome_grant": "Outcome automation grant",
-      "outcome_grant_hint": "Allow this project to verify outcomes and, if chosen, repair ordinary blocked work. One hour at a time.",
-      "outcome_grant_saved": "Outcome automation grant updated",
-      "outcome_grant_failed": "Couldn't update the outcome automation grant",
-      "outcome_mode_observe": "Observe only",
-      "outcome_mode_repair-conflicts": "Repair conflicts",
-      "outcome_mode_repair-checks": "Repair failed checks",
       "report_silent_progress": "Silent progress",
       "report_silent_progress_hint": "Update the task board without waking the model on start and progress events.",
       "report_wake_done": "Wake when done",
@@ -4609,7 +4608,10 @@
       "report_wake_waiting_hint": "Send an event turn when an issue needs a decision.",
       "report_policy_open": "Reports",
       "memory_last_used": "last recalled {at} · {reason}",
-      "memory_last_used_plain": "last recalled {at}"
+      "memory_last_used_plain": "last recalled {at}",
+      "group_merge": "Delivery",
+      "auto_merge_pr": "Allow auto-merging PRs",
+      "auto_merge_pr_hint": "When on, conflicting PRs are sent back to the worker to resolve; before merging, the LLM checks for risk and reports anything risky instead of merging."
     },
     "tickets_row": "Issues",
     "tasks": {
